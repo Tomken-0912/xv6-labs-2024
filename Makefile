@@ -194,7 +194,9 @@ UPROGS=\
 	$U/_grind\
 	$U/_wc\
 	$U/_zombie\
-	$U/_sleep  # for testing the sleep/wakeup implementation
+	$U/_sleep\
+	$U/_sixfive
+# for testing the sleep/wakeup implementation
 
 
 
@@ -270,6 +272,7 @@ endif
 UEXTRA=
 ifeq ($(LAB),util)
 	UEXTRA += user/xargstest.sh
+	UEXTRA += user/sixfive.txt
 endif
 
 
