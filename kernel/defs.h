@@ -65,7 +65,9 @@ void            ramdiskrw(struct buf*);
 
 // kalloc.c
 void*           kalloc(void);
+void*           super_kalloc(void);
 void            kfree(void *);
+void            super_kfree(void*);
 void            kinit(void);
 
 // log.c
@@ -164,7 +166,7 @@ void            uartputc_sync(int);
 int             uartgetc(void);
 
 // vm.c
-void            kvminit(void);
+void            kvminit(void); //initialize kernel page table 
 void            kvminithart(void);
 void            kvmmap(pagetable_t, uint64, uint64, uint64, int);
 int             mappages(pagetable_t, uint64, uint64, uint64, int);

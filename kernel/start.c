@@ -6,6 +6,14 @@
 
 void main();
 void timerinit();
+/*enrty.s
+.global_state 
+.text
+la   sp ,stack0
+li   ao ,4096
+msrr 
+
+*/
 
 // entry.S needs one stack per CPU.
 __attribute__ ((aligned (16))) char stack0[4096 * NCPU];
@@ -16,7 +24,7 @@ start()
 {
   // set M Previous Privilege mode to Supervisor, for mret.
   unsigned long x = r_mstatus();
-  x &= ~MSTATUS_MPP_MASK;
+  x &= ~MSTATUS_MPP_MASK; //Let machine staus be mask ex:01 and ~01 will be 00 
   x |= MSTATUS_MPP_S;
   w_mstatus(x);
 

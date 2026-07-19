@@ -116,7 +116,23 @@ walk(pagetable_t pagetable, uint64 va, int alloc)
   }
   return &pagetable[PX(0, va)];
 }
-
+//super_walk
+pde_t *super_walk(pagetable_t pagetable,uint64 va,int alloc)
+{
+ if(va >= MAXVA)
+    panic("super_walk");
+  for(int level = 2; level > 1; level--){
+    pte_t *pte = &pagetable[PX(level, va)];
+    if(*pte & PTE_V) {
+      pagetable = (pagetable_t)PTE2PA(*pte);}
+    else{
+      if(!alloc || (pagetable = (pde_t*)kalloc()) == 0)
+        return 0;
+      memset(pagetable, 0, PGSIZE);
+      *pte = PA2PTE(pagetable) | PTE_V;}
+    }
+  return &pagetable[PX(1, va)];
+}
 // Look up a virtual address, return the physical address,
 // or 0 if not mapped.
 // Can only be used to look up user pages.
@@ -128,7 +144,6 @@ walkaddr(pagetable_t pagetable, uint64 va)
 
   if(va >= MAXVA)
     return 0;
-
   pte = walk(pagetable, va, 0);
   if(pte == 0)
     return 0;
@@ -164,20 +179,39 @@ mappages(pagetable_t pagetable, uint64 va, uint64 size, uint64 pa, int perm)
 
   if((va % PGSIZE) != 0)
     panic("mappages: va not aligned");
-
   if((size % PGSIZE) != 0)
     panic("mappages: size not aligned");
-
   if(size == 0)
     panic("mappages: size");
-  
+
   a = va;
   last = va + size - PGSIZE;
+
+  
+
   for(;;){
+    // 只有 a 跟 pa 本身就已經 2MB 對齊,且剩餘要填的範圍(last+PGSIZE-a,
+    // 不是 last-a)夠一整個 SUPERPGSIZE,才嘗試裝 superpage。
+    // 沒對齊的話條件自然是 false,會落到下面的一般 4K 分支,一頁一頁墊,
+    // 直到 a 自己變成 2MB 對齊為止。
+    if((a % SUPERPGSIZE) == 0 && (pa % SUPERPGSIZE) == 0 &&
+       (last + PGSIZE - a) >= SUPERPGSIZE) {
+      if((pte = super_walk(pagetable, a, 1)) == 0)
+        return -1;
+      if(*pte & PTE_V)
+        panic("mappages: remap");
+      *pte = PA2PTE(pa) | perm | PTE_V;
+      if(a + SUPERPGSIZE > last)
+        break;
+      a += SUPERPGSIZE;
+      pa += SUPERPGSIZE;
+      continue;
+    }
     if((pte = walk(pagetable, a, 1)) == 0)
       return -1;
-    if(*pte & PTE_V)
+    if(*pte & PTE_V) {
       panic("mappages: remap");
+    }
     *pte = PA2PTE(pa) | perm | PTE_V;
     if(a == last)
       break;
@@ -187,34 +221,70 @@ mappages(pagetable_t pagetable, uint64 va, uint64 size, uint64 pa, int perm)
   return 0;
 }
 
+// 把一個 2MB superpage 拆成 512 個獨立的 4KB leaf PTE(仍指向同一塊實體
+// 記憶體,只是現在用一般 page table 結構描述),這樣才能只釋放其中一部分,
+// 其餘的頁面繼續維持映射,而不是被迫整塊 2MB 一起放掉。
+static void
+superpage_demote(pagetable_t pagetable, uint64 va)
+{
+  pte_t *spte = super_walk(pagetable, va, 0);
+  if(spte == 0 || (*spte & PTE_V) == 0 || !PTE_LEAF(*spte))
+    panic("superpage_demote: not a superpage");
+
+  uint64 pa = PTE2PA(*spte);
+  uint flags = PTE_FLAGS(*spte);
+
+  pagetable_t l0 = (pagetable_t)kalloc();
+  if(l0 == 0)
+    panic("superpage_demote: kalloc");
+  memset(l0, 0, PGSIZE);
+
+  for(int i = 0; i < 512; i++)
+    l0[i] = PA2PTE(pa + i*PGSIZE) | flags;
+
+  *spte = PA2PTE(l0) | PTE_V;   // 換成指向 l0 的中間節點,不再是 leaf
+}
+
 // Remove npages of mappings starting from va. va must be
 // page-aligned. The mappings must exist.
 // Optionally free the physical memory.
+
 void
 uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
 {
-  uint64 a;
+  uint64 a = va;
+  uint64 last = va + npages*PGSIZE;   // 不含在內的結尾
   pte_t *pte;
-  int sz;
 
   if((va % PGSIZE) != 0)
     panic("uvmunmap: not aligned");
 
-  for(a = va; a < va + npages*PGSIZE; a += sz){
-    sz = PGSIZE;
+  while(a < last){
+    pte_t *spte = super_walk(pagetable, a, 0);
+    if(spte && (*spte & PTE_V) && PTE_LEAF(*spte)){
+      uint64 sbase = a & ~(SUPERPGSIZE - 1);
+      if(sbase == a && a + SUPERPGSIZE <= last){
+        // 這次要放的範圍剛好涵蓋整個 2MB,直接整塊釋放
+        if(do_free)
+          super_kfree((void*)PTE2PA(*spte));
+        *spte = 0;
+        a += SUPERPGSIZE;
+        continue;
+      }
+      // 只放其中一部分:先拆成 512 個 4KB leaf,再走下面一般流程
+      superpage_demote(pagetable, a);
+    }
+
     if((pte = walk(pagetable, a, 0)) == 0)
       panic("uvmunmap: walk");
-    if((*pte & PTE_V) == 0) {
-      printf("va=%ld pte=%ld\n", a, *pte);
+    if((*pte & PTE_V) == 0)
       panic("uvmunmap: not mapped");
-    }
     if(PTE_FLAGS(*pte) == PTE_V)
       panic("uvmunmap: not a leaf");
-    if(do_free){
-      uint64 pa = PTE2PA(*pte);
-      kfree((void*)pa);
-    }
+    if(do_free)
+      kfree((void*)PTE2PA(*pte));
     *pte = 0;
+    a += PGSIZE;
   }
 }
 
@@ -260,8 +330,43 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, int xperm)
   if(newsz < oldsz)
     return oldsz;
 
-  oldsz = PGROUNDUP(oldsz);
-  for(a = oldsz; a < newsz; a += sz){
+  a = PGROUNDUP(oldsz);
+
+  if(newsz - oldsz >= SUPERPGSIZE) {
+    uint64 aligned = SUPERPGROUNDUP(oldsz);
+
+    // Step 1: 補齊 oldsz 到下一個 2MB 邊界之間的零頭,用一般 page
+    for(; a < aligned; a += PGSIZE) {
+      mem = kalloc();
+      if(mem == 0){
+        uvmdealloc(pagetable, a, oldsz);
+        return 0;
+      }
+      memset(mem, 0, PGSIZE);
+      if(mappages(pagetable, a, PGSIZE, (uint64)mem, PTE_R|PTE_U|xperm) != 0){
+        kfree(mem);
+        uvmdealloc(pagetable, a, oldsz);
+        return 0;
+      }
+    }
+
+    // Step 2: 現在 a 已經對齊 2MB,持續分配 superpage,直到剩下不夠一個 2MB
+    for(; a + SUPERPGSIZE <= newsz; a += SUPERPGSIZE) {
+      mem = super_kalloc();
+      if(mem == 0){
+        uvmdealloc(pagetable, a, oldsz);
+        return 0;
+      }
+      if(mappages(pagetable, a, SUPERPGSIZE, (uint64)mem, PTE_R|PTE_U|xperm) != 0){
+        super_kfree(mem);
+        uvmdealloc(pagetable, a, oldsz);
+        return 0;
+      }
+    }
+  }
+
+  // Step 3: 處理剩下不到 2MB 的尾巴,用一般 page
+  for(; a < newsz; a += sz){
     sz = PGSIZE;
     mem = kalloc();
     if(mem == 0){
@@ -279,7 +384,6 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, int xperm)
   }
   return newsz;
 }
-
 // Deallocate user pages to bring the process size from oldsz to
 // newsz.  oldsz and newsz need not be page-aligned, nor does newsz
 // need to be less than oldsz.  oldsz can be larger than the actual
@@ -292,7 +396,7 @@ uvmdealloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz)
 
   if(PGROUNDUP(newsz) < PGROUNDUP(oldsz)){
     int npages = (PGROUNDUP(oldsz) - PGROUNDUP(newsz)) / PGSIZE;
-    uvmunmap(pagetable, PGROUNDUP(newsz), npages, 1);
+    uvmunmap(pagetable, PGROUNDUP(newsz), npages, 1);   // 只呼叫一次
   }
 
   return newsz;
@@ -306,7 +410,7 @@ freewalk(pagetable_t pagetable)
   // there are 2^9 = 512 PTEs in a page table.
   for(int i = 0; i < 512; i++){
     pte_t pte = pagetable[i];
-    if((pte & PTE_V) && (pte & (PTE_R|PTE_W|PTE_X)) == 0){
+    if((pte & PTE_V) && ((pte & (PTE_R|PTE_W|PTE_X))==0)){
       // this PTE points to a lower-level page table.
       uint64 child = PTE2PA(pte);
       freewalk((pagetable_t)child);
@@ -341,11 +445,32 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   uint64 pa, i;
   uint flags;
   char *mem;
-  int szinc;
 
-  for(i = 0; i < sz; i += szinc){
-    szinc = PGSIZE;
-    szinc = PGSIZE;
+  for(i = 0; i < sz; ){
+    if(i % SUPERPGSIZE == 0 && i + SUPERPGSIZE <= sz){
+      // 這一段是(或可能是)superpage,先用 super_walk 檢查
+      if((pte = super_walk(old, i, 0)) == 0)
+        panic("uvmcopy: pte should exist");
+      if((*pte & PTE_V) == 0)
+        panic("uvmcopy: page not present");
+      if(PTE_FLAGS(*pte) != PTE_V){
+        // 這一格確實是 superpage leaf(R/W/X 有設)
+        pa = PTE2PA(*pte);
+        flags = PTE_FLAGS(*pte);
+        if((mem = super_kalloc()) == 0)
+          goto err;
+        memmove(mem, (char*)pa, SUPERPGSIZE);
+        if(mappages(new, i, SUPERPGSIZE, (uint64)mem, flags) != 0){
+          super_kfree(mem);
+          goto err;
+        }
+        i += SUPERPGSIZE;
+        continue;
+      }
+      // 如果不是 superpage leaf(是中間節點),就繼續往下走一般 page 邏輯
+    }
+
+    // 一般 4KB page 處理
     if((pte = walk(old, i, 0)) == 0)
       panic("uvmcopy: pte should exist");
     if((*pte & PTE_V) == 0)
@@ -359,6 +484,7 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
       kfree(mem);
       goto err;
     }
+    i += PGSIZE;
   }
   return 0;
 
@@ -415,7 +541,7 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
     src += n;
     dstva = va0 + PGSIZE;
   }
-  return 0;
+  return 0 ;
 }
 
 // Copy from user to kernel.
@@ -485,14 +611,47 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
     return -1;
   }
 }
-
-
 #ifdef LAB_PGTBL
-void
-vmprint(pagetable_t pagetable) {
-  // your code here
+uint64 page_size(int level)
+{
+  switch(level)
+  {
+    case 0:
+      return PGSIZE;
+    case 1:
+      return PGSIZE*512;
+    case 2:
+      return PGSIZE*512*512;
+    default:
+      panic("page_size: invalid level");
+  }
 }
-#endif
+void vmprint_helper (pagetable_t pagetable,uint level,uint64 va)
+{
+ 
+for(int i=0;i<512;i++,va+=page_size(level))
+{            
+   pte_t pte =pagetable[i]; // get the pte at the current index 
+    if(pte & PTE_V)
+      {
+      for(int j =0;j<3-level;j++)
+      { printf(" ..");}
+        printf("%p: pte %p pa %p\n",(void*)va,(void*)pte,(void*)PTE2PA(pte));
+      
+     
+ if((pte & (PTE_R|PTE_W|PTE_X))==0) //從上層開始 不是從下層回覆
+   vmprint_helper((pagetable_t)PTE2PA(pte),level-1,va);}// i hope to het the 
+}}
+
+
+void
+vmprint(pagetable_t pagetable)
+{ 
+printf("page table %p\n", (void*)pagetable); //幫助理解 page table 的位置
+vmprint_helper(pagetable,2,0);
+/*幫助理解 per process 分佈的情況*/
+} //印出 per process的 page  以及每層的  pte  還有對應 pfn
+#endif 
 
 
 
