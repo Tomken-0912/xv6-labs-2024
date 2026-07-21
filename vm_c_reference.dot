@@ -1,0 +1,516 @@
+digraph xv6_vm {
+  graph [
+    fontname="Courier"
+    rankdir=TB
+    compound=true
+    label="xv6 vm.c — Sv39 Paging Reference"
+    labelloc=t
+    fontsize=20
+    bgcolor="#f4f4f4"
+    nodesep=0.6
+    ranksep=1.1
+  ]
+  node [fontname="Courier" fontsize=10 shape=none margin="0,0"]
+  edge [fontname="Courier" fontsize=9 color="#444444" arrowsize=0.8]
+
+  // ═══════════════════════════════════════════════════════
+  //  SECTION 1: Bit Layouts — the mental model
+  // ═══════════════════════════════════════════════════════
+  subgraph cluster_bits {
+    label="1. Bit Layouts"
+    style=filled fillcolor="#dde8ff" color="#1144aa" fontcolor="#1144aa" fontsize=13
+
+    va_layout [label=<
+<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0">
+  <TR>
+    <TD COLSPAN="5" BGCOLOR="#1144aa">
+      <FONT COLOR="white"><B>Sv39 Virtual Address (64-bit)</B></FONT>
+    </TD>
+  </TR>
+  <TR>
+    <TD BGCOLOR="#ffbbbb"><B>63..39</B><BR/>zero<BR/>25 bits</TD>
+    <TD BGCOLOR="#bbddff"><B>38..30</B><BR/>VPN[2]<BR/>9 bits = L2 index</TD>
+    <TD BGCOLOR="#bbffbb"><B>29..21</B><BR/>VPN[1]<BR/>9 bits = L1 index</TD>
+    <TD BGCOLOR="#ffffbb"><B>20..12</B><BR/>VPN[0]<BR/>9 bits = L0 index</TD>
+    <TD BGCOLOR="#dddddd"><B>11..0</B><BR/>page offset<BR/>12 bits</TD>
+  </TR>
+  <TR>
+    <TD COLSPAN="5" BGCOLOR="#eef4ff" ALIGN="LEFT">
+      9 bits per level = 512 entries per page table (2^9)<BR/>
+      12-bit offset = 4096 bytes per page (2^12)<BR/>
+      MAXVA = 1L &lt;&lt; 38  (one bit less than full Sv39 to avoid sign-extend issues)
+    </TD>
+  </TR>
+</TABLE>
+    >]
+
+    pte_layout [label=<
+<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0">
+  <TR>
+    <TD COLSPAN="3" BGCOLOR="#1144aa">
+      <FONT COLOR="white"><B>PTE (64-bit) — one entry in the 512-slot page table array</B></FONT>
+    </TD>
+  </TR>
+  <TR>
+    <TD BGCOLOR="#ffbbbb"><B>63..54</B><BR/>reserved<BR/>10 bits</TD>
+    <TD BGCOLOR="#bbddff"><B>53..10</B><BR/>PPN — Physical Page Number<BR/>44 bits</TD>
+    <TD BGCOLOR="#ffffbb"><B>9..0</B><BR/>V R W X U G A D RSW<BR/>10 flag bits</TD>
+  </TR>
+  <TR>
+    <TD COLSPAN="3" BGCOLOR="#eef4ff" ALIGN="LEFT">
+      V=Valid  R=Read  W=Write  X=eXecute  U=User<BR/>
+      <B>Directory PTE</B> (pointer to next table): V=1, R=W=X=0<BR/>
+      <B>Leaf PTE</B>      (actual mapping):        V=1, at least one of R/W/X is set<BR/>
+      Leaf at L0 = 4KB page | Leaf at L1 = 2MB superpage | Leaf at L2 = 1GB huge page
+    </TD>
+  </TR>
+</TABLE>
+    >]
+  }
+
+  // ═══════════════════════════════════════════════════════
+  //  SECTION 2: Core Macros
+  // ═══════════════════════════════════════════════════════
+  subgraph cluster_macros {
+    label="2. Core Macros (riscv.h)"
+    style=filled fillcolor="#eeffee" color="#226622" fontcolor="#226622" fontsize=13
+
+    m_PX [label=<
+<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0">
+  <TR><TD BGCOLOR="#338833"><FONT COLOR="white"><B>PX(level, va)</B></FONT></TD></TR>
+  <TR><TD BGCOLOR="#f0fff0" ALIGN="LEFT">
+    (va &gt;&gt; PXSHIFT(level)) &amp; 0x1FF<BR/>
+    PXSHIFT(level) = 12 + 9 * level<BR/>
+    &#160;&#160;level=2: shift 30, bits 38..30 = VPN[2]<BR/>
+    &#160;&#160;level=1: shift 21, bits 29..21 = VPN[1]<BR/>
+    &#160;&#160;level=0: shift 12, bits 20..12 = VPN[0]<BR/>
+    0x1FF = 0b111111111  (9-bit mask)
+  </TD></TR>
+</TABLE>
+    >]
+
+    m_PA2PTE [label=<
+<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0">
+  <TR><TD BGCOLOR="#338833"><FONT COLOR="white"><B>PA2PTE(pa)&#160;&#160;physical addr -&gt; PTE bits</B></FONT></TD></TR>
+  <TR><TD BGCOLOR="#f0fff0" ALIGN="LEFT">
+    (pa &gt;&gt; 12) &lt;&lt; 10<BR/>
+    Step 1: pa &gt;&gt; 12  strip 12-bit page offset, get PPN<BR/>
+    Step 2: PPN &lt;&lt; 10  push PPN into bits 53..10<BR/>
+    &#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;(leaves room for 10 flag bits at 9..0)<BR/>
+    Result: PTE value with PA encoded, flags = 0
+  </TD></TR>
+</TABLE>
+    >]
+
+    m_PTE2PA [label=<
+<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0">
+  <TR><TD BGCOLOR="#338833"><FONT COLOR="white"><B>PTE2PA(pte)&#160;&#160;PTE bits -&gt; physical addr</B></FONT></TD></TR>
+  <TR><TD BGCOLOR="#f0fff0" ALIGN="LEFT">
+    (pte &gt;&gt; 10) &lt;&lt; 12<BR/>
+    Step 1: pte &gt;&gt; 10  strip 10 flag bits, get PPN<BR/>
+    Step 2: PPN &lt;&lt; 12  restore byte address (*4096)<BR/>
+    Result: base PA of mapped page (offset bits = 0)
+  </TD></TR>
+</TABLE>
+    >]
+
+    m_PGROUND [label=<
+<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0">
+  <TR><TD BGCOLOR="#338833"><FONT COLOR="white"><B>PGROUNDDOWN(a) / PGROUNDUP(sz)</B></FONT></TD></TR>
+  <TR><TD BGCOLOR="#f0fff0" ALIGN="LEFT">
+    PGROUNDDOWN(a) = a &amp; ~(PGSIZE-1)<BR/>
+    &#160;&#160;= a &amp; ~0xFFF  (clear low 12 bits) = round DOWN<BR/>
+    PGROUNDUP(sz)  = (sz + PGSIZE-1) &amp; ~(PGSIZE-1)<BR/>
+    &#160;&#160;= (sz + 0xFFF) &amp; ~0xFFF  = round UP<BR/>
+    Example: PGROUNDUP(4097) = (4097+4095)&amp;~4095 = 8192<BR/>
+    Example: PGROUNDUP(4096) = (4096+4095)&amp;~4095 = 4096 (exact)
+  </TD></TR>
+</TABLE>
+    >]
+
+    m_MAKE_SATP [label=<
+<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0">
+  <TR><TD BGCOLOR="#338833"><FONT COLOR="white"><B>MAKE_SATP(pagetable)</B></FONT></TD></TR>
+  <TR><TD BGCOLOR="#f0fff0" ALIGN="LEFT">
+    SATP_SV39 | (pagetable &gt;&gt; 12)<BR/>
+    SATP_SV39 = 8L &lt;&lt; 60<BR/>
+    &#160;&#160;8 in bits 63..60 = MODE field = enable Sv39<BR/>
+    pagetable &gt;&gt; 12 = PPN of root page table<BR/>
+    satp register: [MODE 4b | ASID 16b | PPN 44b]
+  </TD></TR>
+</TABLE>
+    >]
+
+    m_LEAF [label=<
+<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0">
+  <TR><TD BGCOLOR="#338833"><FONT COLOR="white"><B>PTE_LEAF(pte) / PTE_FLAGS(pte) / SUPERPGSIZE</B></FONT></TD></TR>
+  <TR><TD BGCOLOR="#f0fff0" ALIGN="LEFT">
+    PTE_LEAF(pte)  = pte &amp; (PTE_R | PTE_W | PTE_X)<BR/>
+    &#160;&#160;non-zero = leaf (real mapping)<BR/>
+    &#160;&#160;zero     = directory (points to next table)<BR/>
+    PTE_FLAGS(pte) = pte &amp; 0x3FF  (low 10 bits)<BR/>
+    &#160;&#160;used in uvmcopy to clone permissions exactly<BR/>
+    SUPERPGSIZE    = 2 * (1 &lt;&lt; 20) = 2MB = 0x200000<BR/>
+    &#160;&#160;superpage offset = va &amp; (SUPERPGSIZE-1) = low 21 bits
+  </TD></TR>
+</TABLE>
+    >]
+  }
+
+  // ═══════════════════════════════════════════════════════
+  //  SECTION 3: Walk Functions
+  // ═══════════════════════════════════════════════════════
+  subgraph cluster_walk {
+    label="3. Walk Functions"
+    style=filled fillcolor="#fff3e0" color="#885500" fontcolor="#885500" fontsize=13
+
+    f_walk [label=<
+<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0">
+  <TR><TD BGCOLOR="#cc7700"><FONT COLOR="white"><B>walk(pagetable, va, alloc) -&gt; pte_t*</B></FONT></TD></TR>
+  <TR><TD BGCOLOR="#fff8f0" ALIGN="LEFT">
+    for level = 2 downto 1:<BR/>
+    &#160;&#160;pte = &amp;pagetable[ PX(level, va) ]<BR/>
+    &#160;&#160;if *pte &amp; PTE_V:<BR/>
+    &#160;&#160;&#160;&#160;if PTE_LEAF(*pte): return pte  (superpage, stop!)<BR/>
+    &#160;&#160;&#160;&#160;pagetable = (pagetable_t) PTE2PA(*pte)<BR/>
+    &#160;&#160;else if alloc:<BR/>
+    &#160;&#160;&#160;&#160;new = kalloc(); memset(new, 0, PGSIZE)<BR/>
+    &#160;&#160;&#160;&#160;*pte = PA2PTE(new) | PTE_V  (directory PTE)<BR/>
+    &#160;&#160;else: return 0<BR/>
+    return &amp;pagetable[ PX(0, va) ]  (level-0 leaf)
+  </TD></TR>
+</TABLE>
+    >]
+
+    f_walk_super [label=<
+<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0">
+  <TR><TD BGCOLOR="#cc7700"><FONT COLOR="white"><B>walk_super(pagetable, va, alloc) -&gt; pte_t* (L1)</B></FONT></TD></TR>
+  <TR><TD BGCOLOR="#fff8f0" ALIGN="LEFT">
+    pte = &amp;pagetable[ PX(2, va) ]  (level-2 entry)<BR/>
+    if *pte &amp; PTE_V:<BR/>
+    &#160;&#160;pagetable = (pagetable_t) PTE2PA(*pte)<BR/>
+    else if alloc:<BR/>
+    &#160;&#160;new = kalloc(); memset(new, 0, PGSIZE)<BR/>
+    &#160;&#160;*pte = PA2PTE(new) | PTE_V<BR/>
+    return &amp;pagetable[ PX(1, va) ]  (level-1 entry)<BR/>
+    Installing a leaf PTE here = 2MB superpage mapping
+  </TD></TR>
+</TABLE>
+    >]
+
+    f_walkaddr [label=<
+<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0">
+  <TR><TD BGCOLOR="#cc7700"><FONT COLOR="white"><B>walkaddr(pagetable, va) -&gt; PA  (user pages only)</B></FONT></TD></TR>
+  <TR><TD BGCOLOR="#fff8f0" ALIGN="LEFT">
+    [LAB_PGTBL] try superpage first:<BR/>
+    &#160;&#160;spte = walk_super(va, alloc=0)<BR/>
+    &#160;&#160;if spte &amp;&amp; PTE_V &amp;&amp; PTE_LEAF &amp;&amp; PTE_U:<BR/>
+    &#160;&#160;&#160;&#160;return PTE2PA(*spte) + (va &amp; (SUPERPGSIZE-1))<BR/>
+    &#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;[low 21 bits = offset in 2MB]<BR/>
+    4KB fallback:<BR/>
+    &#160;&#160;pte = walk(va, alloc=0)<BR/>
+    &#160;&#160;check PTE_V and PTE_U, return PTE2PA(*pte)
+  </TD></TR>
+</TABLE>
+    >]
+  }
+
+  // ═══════════════════════════════════════════════════════
+  //  SECTION 4: Mapping + Kernel Setup
+  // ═══════════════════════════════════════════════════════
+  subgraph cluster_map {
+    label="4. Mapping + Kernel Setup"
+    style=filled fillcolor="#f3e8ff" color="#550088" fontcolor="#550088" fontsize=13
+
+    f_mappages [label=<
+<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0">
+  <TR><TD BGCOLOR="#7700bb"><FONT COLOR="white"><B>mappages(pt, va, size, pa, perm) -&gt; 0 or -1</B></FONT></TD></TR>
+  <TR><TD BGCOLOR="#faf0ff" ALIGN="LEFT">
+    REQUIRES: va % PGSIZE == 0  AND  size % PGSIZE == 0<BR/>
+    last = va + size - PGSIZE  (last page start)<BR/>
+    loop until a == last:<BR/>
+    &#160;&#160;pte = walk(pt, a, alloc=1)  (create dirs if needed)<BR/>
+    &#160;&#160;panic if *pte &amp; PTE_V  (would double-map)<BR/>
+    &#160;&#160;*pte = PA2PTE(pa) | perm | PTE_V<BR/>
+    &#160;&#160;a += PGSIZE;  pa += PGSIZE
+  </TD></TR>
+</TABLE>
+    >]
+
+    f_mappages_super [label=<
+<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0">
+  <TR><TD BGCOLOR="#7700bb"><FONT COLOR="white"><B>mappages_super(pt, va, size, pa, perm)</B></FONT></TD></TR>
+  <TR><TD BGCOLOR="#faf0ff" ALIGN="LEFT">
+    REQUIRES: va % SUPERPGSIZE == 0  (2MB-aligned!)<BR/>
+    &#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;size % SUPERPGSIZE == 0<BR/>
+    loop until a == last:<BR/>
+    &#160;&#160;pte = walk_super(pt, a, alloc=1)  (L1 PTE)<BR/>
+    &#160;&#160;*pte = PA2PTE(pa) | perm | PTE_V  (leaf at L1)<BR/>
+    &#160;&#160;a += SUPERPGSIZE;  pa += SUPERPGSIZE
+  </TD></TR>
+</TABLE>
+    >]
+
+    f_kvmmake [label=<
+<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0">
+  <TR><TD BGCOLOR="#7700bb"><FONT COLOR="white"><B>kvmmake() -&gt; kernel page table (direct-map: VA == PA)</B></FONT></TD></TR>
+  <TR><TD BGCOLOR="#faf0ff" ALIGN="LEFT">
+    UART0, VIRTIO0, PLIC  -&gt;  PTE_R | PTE_W  (MMIO)<BR/>
+    [KERNBASE, etext)     -&gt;  PTE_R | PTE_X  (code, no write)<BR/>
+    [etext, PHYSTOP)      -&gt;  PTE_R | PTE_W  (data, no exec)<BR/>
+    TRAMPOLINE = MAXVA-PGSIZE -&gt; PTE_R | PTE_X<BR/>
+    &#160;&#160;(identical VA in kernel+user tables: safe trap entry)<BR/>
+    proc_mapstacks(kpgtbl)  -&gt; kernel stack per process
+  </TD></TR>
+</TABLE>
+    >]
+
+    f_kvminithart [label=<
+<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0">
+  <TR><TD BGCOLOR="#7700bb"><FONT COLOR="white"><B>kvminithart() — enable MMU / paging</B></FONT></TD></TR>
+  <TR><TD BGCOLOR="#faf0ff" ALIGN="LEFT">
+    sfence_vma()                        flush pending page-table writes<BR/>
+    w_satp(MAKE_SATP(kernel_pagetable)) MMU ON from this instruction<BR/>
+    sfence_vma()                        flush stale TLB entries<BR/>
+    After this all addresses go through 3-level page walk
+  </TD></TR>
+</TABLE>
+    >]
+  }
+
+  // ═══════════════════════════════════════════════════════
+  //  SECTION 5: User VM Lifecycle
+  // ═══════════════════════════════════════════════════════
+  subgraph cluster_uvm {
+    label="5. User VM Lifecycle"
+    style=filled fillcolor="#ffe8e8" color="#880022" fontcolor="#880022" fontsize=13
+
+    f_uvmcreate [label=<
+<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0">
+  <TR><TD BGCOLOR="#aa0033"><FONT COLOR="white"><B>uvmcreate()</B></FONT></TD></TR>
+  <TR><TD BGCOLOR="#fff0f0" ALIGN="LEFT">
+    kalloc()   allocate one 4KB page<BR/>
+    memset 0   all 512 PTEs = invalid<BR/>
+    returns root pagetable_t
+  </TD></TR>
+</TABLE>
+    >]
+
+    f_uvmalloc [label=<
+<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0">
+  <TR><TD BGCOLOR="#aa0033"><FONT COLOR="white"><B>uvmalloc(pt, oldsz, newsz, xperm) — grow process</B></FONT></TD></TR>
+  <TR><TD BGCOLOR="#fff0f0" ALIGN="LEFT">
+    oldsz = PGROUNDUP(oldsz)   align start to page boundary<BR/>
+    for a = oldsz; a &lt; newsz; a += sz:<BR/>
+    &#160;&#160;[LAB_PGTBL] if a % SUPERPGSIZE==0 AND (newsz-a) &gt;= SUPERPGSIZE:<BR/>
+    &#160;&#160;&#160;&#160;mem = kalloc_super()  (2MB contiguous block)<BR/>
+    &#160;&#160;&#160;&#160;sz = SUPERPGSIZE<BR/>
+    &#160;&#160;&#160;&#160;mappages_super(pt, a, sz, mem, PTE_R|PTE_U|xperm)<BR/>
+    &#160;&#160;else:<BR/>
+    &#160;&#160;&#160;&#160;mem = kalloc()  sz = PGSIZE<BR/>
+    &#160;&#160;&#160;&#160;mappages(pt, a, sz, mem, PTE_R|PTE_U|xperm)<BR/>
+    on fail: uvmdealloc(pt, a, oldsz) to rollback
+  </TD></TR>
+</TABLE>
+    >]
+
+    f_uvmdealloc [label=<
+<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0">
+  <TR><TD BGCOLOR="#aa0033"><FONT COLOR="white"><B>uvmdealloc(pt, oldsz, newsz) — shrink process</B></FONT></TD></TR>
+  <TR><TD BGCOLOR="#fff0f0" ALIGN="LEFT">
+    if PGROUNDUP(newsz) &lt; PGROUNDUP(oldsz):<BR/>
+    &#160;&#160;npages = (PGROUNDUP(oldsz) - PGROUNDUP(newsz)) / PGSIZE<BR/>
+    &#160;&#160;uvmunmap(pt, PGROUNDUP(newsz), npages, do_free=1)
+  </TD></TR>
+</TABLE>
+    >]
+
+    f_uvmunmap [label=<
+<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0">
+  <TR><TD BGCOLOR="#aa0033"><FONT COLOR="white"><B>uvmunmap(pt, va, npages, do_free) — remove mappings</B></FONT></TD></TR>
+  <TR><TD BGCOLOR="#fff0f0" ALIGN="LEFT">
+    end = va + npages * PGSIZE<BR/>
+    for a = va; a &lt; end; a += pgsize:<BR/>
+    &#160;&#160;[LAB_PGTBL] if a % SUPERPGSIZE == 0:<BR/>
+    &#160;&#160;&#160;&#160;spte = walk_super(a, 0)<BR/>
+    &#160;&#160;&#160;&#160;if PTE_LEAF(*spte): pgsize = SUPERPGSIZE; goto unmap<BR/>
+    &#160;&#160;pte = walk(a, 0)  pgsize = PGSIZE<BR/>
+    &#160;&#160;unmap: if do_free: kfree/kfree_super(PTE2PA(*pte))<BR/>
+    &#160;&#160;*pte = 0  (invalidate the PTE)<BR/>
+    if PTE_FLAGS(*pte)==PTE_V only: panic (directory, not leaf)
+  </TD></TR>
+</TABLE>
+    >]
+
+    f_uvmcopy [label=<
+<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0">
+  <TR><TD BGCOLOR="#aa0033"><FONT COLOR="white"><B>uvmcopy(old, new, sz) — fork: deep copy all pages</B></FONT></TD></TR>
+  <TR><TD BGCOLOR="#fff0f0" ALIGN="LEFT">
+    for i = 0; i &lt; sz; i += step:<BR/>
+    &#160;&#160;[LAB_PGTBL] if i % SUPERPGSIZE == 0:<BR/>
+    &#160;&#160;&#160;&#160;spte = walk_super(old, i, 0)<BR/>
+    &#160;&#160;&#160;&#160;if leaf: mem = kalloc_super()<BR/>
+    &#160;&#160;&#160;&#160;&#160;&#160;memmove(mem, PTE2PA(*spte), SUPERPGSIZE)<BR/>
+    &#160;&#160;&#160;&#160;&#160;&#160;mappages_super(new, i, SUPERPGSIZE, mem, flags)<BR/>
+    &#160;&#160;&#160;&#160;&#160;&#160;step = SUPERPGSIZE; continue<BR/>
+    &#160;&#160;pte = walk(old, i, 0)<BR/>
+    &#160;&#160;mem = kalloc()  memmove(mem, PTE2PA(*pte), PGSIZE)<BR/>
+    &#160;&#160;flags = PTE_FLAGS(*pte)  (clone exact permissions)<BR/>
+    &#160;&#160;mappages(new, i, PGSIZE, mem, flags)<BR/>
+    &#160;&#160;step = PGSIZE<BR/>
+    on err: uvmunmap(new, 0, i/PGSIZE, 1)
+  </TD></TR>
+</TABLE>
+    >]
+
+    f_uvmclear [label=<
+<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0">
+  <TR><TD BGCOLOR="#aa0033"><FONT COLOR="white"><B>uvmclear(pt, va) — guard page</B></FONT></TD></TR>
+  <TR><TD BGCOLOR="#fff0f0" ALIGN="LEFT">
+    pte = walk(pt, va, 0)<BR/>
+    *pte &amp;= ~PTE_U  (clear user bit)<BR/>
+    used by exec for stack guard page<BR/>
+    (mapped but inaccessible from user mode)
+  </TD></TR>
+</TABLE>
+    >]
+
+    f_freewalk [label=<
+<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0">
+  <TR><TD BGCOLOR="#aa0033"><FONT COLOR="white"><B>freewalk(pt) — free page-table directory pages</B></FONT></TD></TR>
+  <TR><TD BGCOLOR="#fff0f0" ALIGN="LEFT">
+    scan all 512 entries in pt:<BR/>
+    &#160;&#160;V=1 AND R=W=X=0  (directory):<BR/>
+    &#160;&#160;&#160;&#160;freewalk( PTE2PA(pte) )  recurse<BR/>
+    &#160;&#160;&#160;&#160;pt[i] = 0; kfree(child)<BR/>
+    &#160;&#160;V=1 with R/W/X set  (leaf): panic!<BR/>
+    &#160;&#160;&#160;&#160;(caller must uvmunmap first)<BR/>
+    kfree(pt) at end
+  </TD></TR>
+</TABLE>
+    >]
+
+    f_uvmfree [label=<
+<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0">
+  <TR><TD BGCOLOR="#aa0033"><FONT COLOR="white"><B>uvmfree(pt, sz)</B></FONT></TD></TR>
+  <TR><TD BGCOLOR="#fff0f0" ALIGN="LEFT">
+    uvmunmap(0, PGROUNDUP(sz)/PGSIZE, do_free=1)<BR/>
+    freewalk(pt)<BR/>
+    ORDER MATTERS: unmap (free physical) first,<BR/>
+    then freewalk (free directory pages)
+  </TD></TR>
+</TABLE>
+    >]
+  }
+
+  // ═══════════════════════════════════════════════════════
+  //  SECTION 6: Data Transfer
+  // ═══════════════════════════════════════════════════════
+  subgraph cluster_copy {
+    label="6. Kernel ↔ User Data Transfer"
+    style=filled fillcolor="#e0f8ff" color="#005577" fontcolor="#005577" fontsize=13
+
+    f_copyout [label=<
+<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0">
+  <TR><TD BGCOLOR="#006699"><FONT COLOR="white"><B>copyout(pt, dstva, src, len)  kernel -&gt; user</B></FONT></TD></TR>
+  <TR><TD BGCOLOR="#f0faff" ALIGN="LEFT">
+    while len &gt; 0:<BR/>
+    &#160;&#160;va0 = PGROUNDDOWN(dstva)      page-align dest VA<BR/>
+    &#160;&#160;pa0 = walkaddr(pt, va0)       translate to PA<BR/>
+    &#160;&#160;n   = PGSIZE - (dstva - va0)  bytes left in this page<BR/>
+    &#160;&#160;if n &gt; len: n = len<BR/>
+    &#160;&#160;memmove(pa0 + (dstva-va0), src, n)<BR/>
+    &#160;&#160;len -= n;  src += n<BR/>
+    &#160;&#160;dstva = va0 + PGSIZE          advance to next page<BR/>
+    WHY chunk by page: walkaddr gives ONE page's PA;<BR/>
+    adjacent VAs may not be physically contiguous
+  </TD></TR>
+</TABLE>
+    >]
+
+    f_copyin [label=<
+<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0">
+  <TR><TD BGCOLOR="#006699"><FONT COLOR="white"><B>copyin(pt, dst, srcva, len)  user -&gt; kernel</B></FONT></TD></TR>
+  <TR><TD BGCOLOR="#f0faff" ALIGN="LEFT">
+    while len &gt; 0:<BR/>
+    &#160;&#160;va0 = PGROUNDDOWN(srcva)<BR/>
+    &#160;&#160;pa0 = walkaddr(pt, va0)<BR/>
+    &#160;&#160;n   = PGSIZE - (srcva - va0)<BR/>
+    &#160;&#160;if n &gt; len: n = len<BR/>
+    &#160;&#160;memmove(dst, pa0 + (srcva-va0), n)<BR/>
+    &#160;&#160;len -= n;  dst += n<BR/>
+    &#160;&#160;srcva = va0 + PGSIZE
+  </TD></TR>
+</TABLE>
+    >]
+
+    f_copyinstr [label=<
+<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0">
+  <TR><TD BGCOLOR="#006699"><FONT COLOR="white"><B>copyinstr(pt, dst, srcva, max)  user string -&gt; kernel</B></FONT></TD></TR>
+  <TR><TD BGCOLOR="#f0faff" ALIGN="LEFT">
+    same page-by-page loop as copyin<BR/>
+    inner loop scans bytes for '\0'<BR/>
+    stops at null terminator OR max bytes reached<BR/>
+    returns 0 if null found, -1 if not found in max bytes
+  </TD></TR>
+</TABLE>
+    >]
+  }
+
+  // ═══════════════════════════════════════════════════════
+  //  CALL GRAPH EDGES
+  // ═══════════════════════════════════════════════════════
+
+  // Walk: uses macros
+  f_walk      -> m_PX      [label="PX(level,va)" color="#338833"]
+  f_walk      -> m_PTE2PA  [label="PTE2PA(*pte)" color="#338833"]
+  f_walk      -> m_PA2PTE  [label="PA2PTE(new)" color="#338833"]
+  f_walk_super -> m_PX     [label="PX(2,va) PX(1,va)" color="#338833"]
+
+  // walkaddr
+  f_walkaddr -> f_walk_super [label="try 2MB" color="#cc7700"]
+  f_walkaddr -> f_walk       [label="4KB fallback" color="#cc7700"]
+
+  // mappages
+  f_mappages       -> f_walk       [label="alloc=1" color="#7700bb"]
+  f_mappages_super -> f_walk_super [label="alloc=1" color="#7700bb"]
+
+  // kvmmake
+  f_kvmmake    -> f_mappages    [label="via kvmmap" color="#7700bb"]
+  f_kvminithart -> m_MAKE_SATP  [label="uses" color="#338833"]
+
+  // uvmalloc
+  f_uvmalloc -> m_PGROUND       [label="PGROUNDUP" color="#338833"]
+  f_uvmalloc -> f_mappages      [label="4KB path" color="#aa0033"]
+  f_uvmalloc -> f_mappages_super [label="2MB path" color="#aa0033"]
+  f_uvmalloc -> f_uvmdealloc    [label="rollback on fail" color="#aa0033"]
+
+  // uvmdealloc
+  f_uvmdealloc -> m_PGROUND  [label="PGROUNDUP" color="#338833"]
+  f_uvmdealloc -> f_uvmunmap [color="#aa0033"]
+
+  // uvmunmap
+  f_uvmunmap -> f_walk       [label="4KB" color="#aa0033"]
+  f_uvmunmap -> f_walk_super [label="2MB check" color="#aa0033"]
+
+  // uvmcopy
+  f_uvmcopy -> f_walk_super     [label="super check" color="#aa0033"]
+  f_uvmcopy -> f_walk           [label="4KB" color="#aa0033"]
+  f_uvmcopy -> f_mappages_super [label="super child" color="#aa0033"]
+  f_uvmcopy -> f_mappages       [label="4KB child" color="#aa0033"]
+  f_uvmcopy -> m_LEAF           [label="PTE_FLAGS" color="#338833"]
+
+  // uvmfree
+  f_uvmfree -> f_uvmunmap [color="#aa0033"]
+  f_uvmfree -> f_freewalk [label="after unmap" color="#aa0033"]
+
+  // uvmclear
+  f_uvmclear -> f_walk [color="#aa0033"]
+
+  // data transfer
+  f_copyout   -> m_PGROUND  [label="PGROUNDDOWN" color="#338833"]
+  f_copyout   -> f_walkaddr [label="VA to PA" color="#006699"]
+  f_copyin    -> m_PGROUND  [label="PGROUNDDOWN" color="#338833"]
+  f_copyin    -> f_walkaddr [label="VA to PA" color="#006699"]
+  f_copyinstr -> f_walkaddr [label="VA to PA" color="#006699"]
+}

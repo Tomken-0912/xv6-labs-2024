@@ -84,8 +84,15 @@ enum procstate { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 // Per-process state
 struct proc {
   struct spinlock lock;
-
+  //add to trace alarm 
+  int alarmticks;
+  // add to go to handler 
+  void (*alarmhandler)();
+  //
+  int alarmleft;
   // p->lock must be held when using these:
+  struct trapframe *alarmframe ; //save timer interrupt trapframe because timer interrput will pollute epc 
+  int alarmcount;
   enum procstate state;        // Process state
   void *chan;                  // If non-zero, sleeping on chan
   int killed;                  // If non-zero, have been killed

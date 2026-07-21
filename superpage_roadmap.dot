@@ -1,0 +1,151 @@
+// Superpage Implementation Roadmap — xv6 RISC-V
+// Paste at: https://dreampuf.github.io/GraphvizOnline/
+//
+// Color legend:
+//   lightgray  = original, unchanged
+//   lightyellow = original, patched / corrected
+//   lightgreen  = NEW function added for superpages
+//   salmon      = was broken, now fixed
+//   lightblue   = hardware / architecture concept
+
+digraph superpage_roadmap {
+  rankdir=TB
+  compound=true
+  node [shape=box, fontname="Courier", fontsize=11, style="filled,rounded"]
+  edge [fontsize=10]
+
+  // ─────────────────────────────────────────────
+  // HARDWARE CONCEPT
+  // ─────────────────────────────────────────────
+  subgraph cluster_hw {
+    label="RISC-V Sv39 Hardware"
+    style=dashed
+    color=steelblue
+    fontcolor=steelblue
+
+    hw_l2 [label="Level-2 PTE\n(1 GB span)", fillcolor=lightblue]
+    hw_l1 [label="Level-1 PTE\n(2 MB span)\nLeaf → superpage!", fillcolor=lightblue]
+    hw_l0 [label="Level-0 PTE\n(4 KB span)\nLeaf → regular page", fillcolor=lightblue]
+
+    hw_l2 -> hw_l1 -> hw_l0 [label="non-leaf\n(pointer)"]
+  }
+
+  // ─────────────────────────────────────────────
+  // PHYSICAL ALLOCATOR  (kalloc.c)
+  // ─────────────────────────────────────────────
+  subgraph cluster_alloc {
+    label="Physical Allocator  (kalloc.c)"
+    style=filled
+    fillcolor="#f0f0f0"
+
+    freelist_4k  [label="kmem\n4 KB freelist", fillcolor=lightgray, shape=cylinder]
+    freelist_2m  [label="kmem_super\n2 MB freelist  ★NEW", fillcolor=lightgreen, shape=cylinder]
+
+    kalloc       [label="kalloc()\n→ 4 KB page", fillcolor=lightgray]
+    kfree        [label="kfree()\n← 4 KB page\n[FIXED: removed corrupt\n2MB branch]", fillcolor=salmon]
+
+    kalloc_super [label="kalloc_super()  ★NEW\n→ 2 MB page", fillcolor=lightgreen]
+    kfree_super  [label="kfree_super()  ★NEW\n← 2 MB page", fillcolor=lightgreen]
+
+    freerange    [label="freerange()  [FIXED]\n4 KB pages → kmem\n2 MB blocks → kmem_super", fillcolor=salmon]
+
+    freerange -> freelist_4k  [label="kfree()"]
+    freerange -> freelist_2m  [label="kfree_super()"]
+    freelist_4k  -> kalloc    [dir=back]
+    freelist_2m  -> kalloc_super [dir=back]
+    kfree        -> freelist_4k
+    kfree_super  -> freelist_2m
+  }
+
+  // ─────────────────────────────────────────────
+  // PAGE TABLE WALK LAYER  (vm.c)
+  // ─────────────────────────────────────────────
+  subgraph cluster_walk {
+    label="Page Table Walk  (vm.c)"
+    style=filled
+    fillcolor="#fffbe6"
+
+    walk [label="walk(pagetable, va, alloc)  [FIXED]\nLevel 2 → 1 → 0\nReturns early if PTE_LEAF(pte)\n(superpage detected at level 1)", fillcolor=salmon]
+
+    walk_super [label="walk_super()  ★NEW\nLevel 2 → 1  only\nReturns level-1 PTE slot\nfor INSTALLING a 2 MB mapping", fillcolor=lightgreen]
+
+    walkaddr [label="walkaddr()  [FIXED]\nLookup VA → PA\nAdds  PX(0,va)*PGSIZE  for\nsuperpage sub-page offset", fillcolor=salmon]
+  }
+
+  // ─────────────────────────────────────────────
+  // MAPPING LAYER  (vm.c)
+  // ─────────────────────────────────────────────
+  subgraph cluster_map {
+    label="Mapping Layer  (vm.c)"
+    style=filled
+    fillcolor="#e6f9e6"
+
+    mappages [label="mappages()\n4 KB PTEs at level 0\nuses walk()", fillcolor=lightgray]
+    mappages_super [label="mappages_super()  ★NEW\n2 MB PTEs at level 1\nuses walk_super()", fillcolor=lightgreen]
+  }
+
+  // ─────────────────────────────────────────────
+  // USER VM OPERATIONS  (vm.c)
+  // ─────────────────────────────────────────────
+  subgraph cluster_uvm {
+    label="User VM Operations  (vm.c)"
+    style=filled
+    fillcolor="#e6eeff"
+
+    uvmalloc [label="uvmalloc()  [UPDATED]\nTry kalloc_super()+mappages_super() first\nFall back to kalloc()+mappages()", fillcolor=lightyellow]
+    uvmunmap [label="uvmunmap()  [FIXED]\nDetect superpage via walk_super()\nDispatch kfree_super() or kfree()\nStep by SUPERPGSIZE or PGSIZE", fillcolor=salmon]
+    uvmcopy  [label="uvmcopy()  [FIXED]\nStep 4 KB at a time\nFor superpage PTE:\n  pa = PTE2PA + PX(0,i)*PGSIZE\nChild gets 4 KB mappings", fillcolor=salmon]
+    freewalk [label="freewalk()  [FIXED]\nRecursive call was in a comment\n— now restored", fillcolor=salmon]
+    uvmfree  [label="uvmfree()\nuvmunmap → freewalk", fillcolor=lightgray]
+  }
+
+  // ─────────────────────────────────────────────
+  // EDGES — control / data flow
+  // ─────────────────────────────────────────────
+
+  // allocator → high-level
+  kalloc       -> uvmalloc [label="4 KB path"]
+  kalloc_super -> uvmalloc [label="2 MB path"]
+  kfree        -> uvmunmap [label="4 KB free"]
+  kfree_super  -> uvmunmap [label="2 MB free"]
+  kalloc       -> uvmcopy  [label="child pages"]
+
+  // walk → mapping
+  walk       -> mappages       [label="level-0 PTE"]
+  walk_super -> mappages_super [label="level-1 PTE"]
+
+  // mapping → high-level
+  mappages       -> uvmalloc  [label="4 KB"]
+  mappages_super -> uvmalloc  [label="2 MB"]
+  mappages       -> uvmcopy   [label="child"]
+
+  // walk → other
+  walk       -> uvmunmap [label="fallback\n4 KB"]
+  walk_super -> uvmunmap [label="superpage\ndetect"]
+  walk       -> uvmcopy  [label="src PTE"]
+  walk       -> walkaddr [label="VA lookup"]
+  walk       -> freewalk [style=invis]  // layout hint
+
+  // chain
+  uvmunmap -> freewalk [label="after\nunmap"]
+  freewalk -> uvmfree  [dir=back]
+  uvmunmap -> uvmfree  [dir=back]
+
+  // hw reference
+  hw_l1 -> walk_super [label="targets\nthis level", style=dashed, color=steelblue]
+  hw_l0 -> walk       [label="targets\nthis level", style=dashed, color=steelblue]
+
+  // ─────────────────────────────────────────────
+  // LEGEND
+  // ─────────────────────────────────────────────
+  subgraph cluster_legend {
+    label="Legend"
+    rank=sink
+    node [width=2.2, height=0.4]
+    l1 [label="Original, unchanged",       fillcolor=lightgray]
+    l2 [label="Original, patched/fixed",   fillcolor=salmon]
+    l3 [label="Original, logic updated",   fillcolor=lightyellow]
+    l4 [label="NEW — added for superpage", fillcolor=lightgreen]
+    l1 -> l2 -> l3 -> l4 [style=invis]
+  }
+}

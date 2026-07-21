@@ -16,7 +16,7 @@
 #include "proc.h"
 
 volatile int panicked = 0;
-
+void backtrace();
 // lock to avoid interleaving concurrent printf's.
 static struct {
   struct spinlock lock;
@@ -165,6 +165,7 @@ panic(char *s)
   pr.locking = 0;
   printf("panic: ");
   printf("%s\n", s);
+  backtrace();
   panicked = 1; // freeze uart output from other CPUs
   for(;;)
     ;
@@ -176,3 +177,18 @@ printfinit(void)
   initlock(&pr.lock, "pr");
   pr.locking = 1;
 }
+//we want to know the current process frame behavior,and it will add to sleep
+void backtrace()
+{
+uint64 fp=r_fp();
+uint64 base=PGROUNDDOWN(fp); //save the first frame 
+//how to dertimine a process call function or not 
+//maybe page aligned so we run loop to dertimine
+while(fp>base&&fp<base+PGSIZE)
+{
+uint64 ra =*(uint64*)(fp-8);
+uint64 prev = *(uint64*)(fp-16);
+printf("%p\n", (void*)ra);
+fp=prev;}
+}
+

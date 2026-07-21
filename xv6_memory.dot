@@ -1,0 +1,157 @@
+digraph xv6_memory {
+    rankdir=TB;
+    fontname="Helvetica";
+    node [fontname="Helvetica", fontsize=11];
+    edge [fontname="Helvetica", fontsize=10];
+
+    // ─── Title ───────────────────────────────────────────────────────────────
+    labelloc=t;
+    label="xv6 Virtual Memory — Complete Overview";
+    fontsize=16;
+
+    // =========================================================================
+    // SECTION A: VA Allocation Call Chain
+    // =========================================================================
+    subgraph cluster_callchain {
+        label="A. VA Allocation Call Chain (heap growth via sbrk)";
+        style=filled; color="#e8f4f8"; fontsize=13;
+
+        sbrk   [label="sbrk() syscall\n[user space]",       shape=box, style=filled, fillcolor="#4a90d9", fontcolor=white];
+        grow   [label="growproc(n)\n[proc.c:277]",           shape=box, style=filled, fillcolor="#5ba35a", fontcolor=white];
+        uvma   [label="uvmalloc(pagetable, oldsz, newsz)\n[vm.c:254]", shape=box, style=filled, fillcolor="#5ba35a", fontcolor=white];
+        kall   [label="kalloc()\nAllocate physical page",   shape=box, style=filled, fillcolor="#e07b39", fontcolor=white];
+        mapp   [label="mappages()\nInstall VA→PA in PTE",   shape=box, style=filled, fillcolor="#e07b39", fontcolor=white];
+        psz    [label="update p->sz\n(top of used VA)",     shape=box, style=filled, fillcolor="#9b59b6", fontcolor=white];
+
+        sbrk -> grow -> uvma;
+        uvma -> kall [label="for each new page"];
+        uvma -> mapp [label="after kalloc"];
+        grow -> psz  [label="on success"];
+    }
+
+    // =========================================================================
+    // SECTION B: Process Creation (initial mappings)
+    // =========================================================================
+    subgraph cluster_init {
+        label="B. Process Creation — Initial Page Table Setup";
+        style=filled; color="#fef9e7"; fontsize=13;
+
+        alloc  [label="allocproc()\n[proc.c:110]",          shape=box, style=filled, fillcolor="#4a90d9", fontcolor=white];
+        pgtbl  [label="proc_pagetable(p)\n[proc.c:182]",    shape=box, style=filled, fillcolor="#5ba35a", fontcolor=white];
+        ucre   [label="uvmcreate()\nEmpty root page table", shape=box, style=filled, fillcolor="#5ba35a", fontcolor=white];
+        mtramp [label="mappages(TRAMPOLINE)\nmap kernel trampoline page", shape=box, style=filled, fillcolor="#e07b39", fontcolor=white];
+        mtrap  [label="mappages(TRAPFRAME)\nmap p->trapframe",            shape=box, style=filled, fillcolor="#e07b39", fontcolor=white];
+
+        alloc -> pgtbl -> ucre;
+        pgtbl -> mtramp;
+        pgtbl -> mtrap;
+    }
+
+    // =========================================================================
+    // SECTION C: Sv39 3-Level Page Table
+    // =========================================================================
+    subgraph cluster_pgtbl {
+        label="C. RISC-V Sv39 — 3-Level Page Table";
+        style=filled; color="#f9ebea"; fontsize=13;
+
+        va_bits [label="39-bit Virtual Address\n[38:30] L2 | [29:21] L1 | [20:12] L0 | [11:0] offset\n   9 bits       9 bits       9 bits      12 bits",
+                 shape=record, style=filled, fillcolor="#f5cba7"];
+
+        L2 [label="L2 Root Page\n(512 slots — always allocated)\nmost slots = NULL (zero PTE)",
+            shape=box, style=filled, fillcolor="#d5e8d4", color="#82b366"];
+
+        L1a [label="L1 Page\n(for VA near 0x0)\ntext/data/heap",
+             shape=box, style=filled, fillcolor="#d5e8d4", color="#82b366"];
+
+        L1b [label="L1 Page\n(for VA near MAXVA)\ntrampoline / trapframe",
+             shape=box, style=filled, fillcolor="#d5e8d4", color="#82b366"];
+
+        L0a [label="L0 Page\n→ PTEs for text/data/heap",
+             shape=box, style=filled, fillcolor="#dae8fc", color="#6c8ebf"];
+
+        L0b [label="L0 Page\n→ PTE: TRAMPOLINE\n→ PTE: TRAPFRAME",
+             shape=box, style=filled, fillcolor="#dae8fc", color="#6c8ebf"];
+
+        null_slots [label="Slots [1..510] = NULL\n(no L1/L0 allocated here)",
+                    shape=box, style=filled, fillcolor="#f8cecc", color="#b85450"];
+
+        va_bits -> L2;
+        L2 -> L1a       [label="slot [0]"];
+        L2 -> L1b       [label="slot [511]"];
+        L2 -> null_slots[label="slots [1..510]", style=dashed, color=gray];
+        L1a -> L0a;
+        L1b -> L0b;
+    }
+
+    // =========================================================================
+    // SECTION D: User Process VA Space Layout
+    // =========================================================================
+    subgraph cluster_vaspace {
+        label="D. User Process Virtual Address Space Layout (Sv39)";
+        style=filled; color="#f0e6ff"; fontsize=13;
+        node [shape=record];
+
+        va_map [label=
+            "{MAXVA = 0x4000000000|
+              TRAMPOLINE (MAXVA - 4096)\lPTE_R|PTE_X  — no PTE_U\lSame physical page as kernel trampoline\l|
+              TRAPFRAME  (TRAMPOLINE - 4096)\lPTE_R|PTE_W — p-\>trapframe\l|
+              USYSCALL   (TRAPFRAME - 4096)\lPTE_R|PTE_U — pgtbl lab only\l|
+              ............unmapped gap............|
+              user stack  (1 page)\lplaced by exec()\l|
+              guard page  (no PTE_U → page fault on overflow)|
+              text  +  data\lmapped by exec() via uvmalloc\l|
+              heap  (grows upward via sbrk ↑)\lp-\>sz tracks the top\l|
+              0x0000000000}",
+            style=filled, fillcolor="#e8daef"];
+    }
+
+    // =========================================================================
+    // SECTION E: Internal Fragmentation
+    // =========================================================================
+    subgraph cluster_frag {
+        label="E. Internal Fragmentation";
+        style=filled; color="#eafaf1"; fontsize=13;
+
+        frag_node [label=
+            "{Physical Page (4096 bytes)|
+              {useful data: e.g. 10 bytes|wasted: 4086 bytes}}",
+            shape=record, style=filled, fillcolor="#a9dfbf"];
+
+        frag_note [label="Paging always wastes space inside pages.\nSegmentation avoids this but causes\nexternal fragmentation (scattered free memory).\nModern fix: huge pages (2 MB / 1 GB).",
+                   shape=note, style=filled, fillcolor="#fdfefe"];
+
+        frag_node -> frag_note [style=dashed];
+    }
+
+    // =========================================================================
+    // SECTION F: Page Size Rationale
+    // =========================================================================
+    subgraph cluster_pgsize {
+        label="F. Why 4096 Bytes?";
+        style=filled; color="#fef5e4"; fontsize=13;
+
+        tradeoff [label=
+            "{TLB Tradeoff|
+              {Smaller pages|Less fragmentation|More TLB entries needed|Higher TLB pressure}|
+              {Larger pages|More fragmentation|Fewer TLB entries|Lower TLB pressure}|
+              4 KB = sweet spot when Intel 80386 (1985) standardized paging}",
+            shape=record, style=filled, fillcolor="#fad7a0"];
+
+        pow2 [label="Must be power of 2:\nCPU uses bit-shifts to split VA,\nnot division. 12 bits offset = 4096.",
+              shape=box, style=filled, fillcolor="#f9e79f"];
+
+        convergence [label="All modern ISAs converged on 4 KB:\n• x86-64:  4 KB base + 2 MB / 1 GB huge pages\n• ARM64:   4 KB base (also 16 KB / 64 KB)\n• RISC-V:  4 KB base + 2 MB mega + 1 GB giga\nReason: software ecosystem lock-in + DRAM row alignment",
+                     shape=box, style=filled, fillcolor="#f9e79f"];
+
+        tradeoff -> pow2 [style=invis];
+        pow2 -> convergence [style=invis];
+    }
+
+    // =========================================================================
+    // Cross-section edges
+    // =========================================================================
+    sbrk   -> alloc  [style=dashed, color=gray, label="process creation\nhappens first"];
+    uvma   -> L2     [style=dashed, color=gray, label="installs PTEs\nin this structure"];
+    mtramp -> va_map [style=dashed, color=gray, label="sets up\ntop of VA space"];
+    frag_node -> tradeoff [style=dashed, color=gray, label="motivation\nfor 4 KB choice"];
+}

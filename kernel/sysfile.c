@@ -501,5 +501,26 @@ sys_pipe(void)
     fileclose(wf);
     return -1;
   }
-  return 0;
+  return 0;}
+//count the numbers of timerinterrupt and go to trap 
+uint64 sys_sigalarm(void)
+{
+int ticks;
+uint64 handler;
+struct proc *p= myproc();
+//p->ticks= ticks; 參數不能直接傳入須從trap frame 拿
+argint(0,&ticks); // 從 trapframe 傳入參數至此，這個參數為 stack用完及消失
+argaddr(1,&handler);// trap frame a1 傳至 handler
+p->alarmticks=ticks;
+p->alarmhandler=(void*)handler;
+p->alarmleft=ticks;
+return 0 ;
+}
+// if we have one timer interrupt and we return 
+uint64 sys_sigreturn(void)
+{
+  struct proc *p=myproc();
+*p->trapframe=*p->alarmframe; //將當初 更該的 trap frame 改成正確的數值
+p->alarmcount=0;
+return p->trapframe->a0 ;
 }

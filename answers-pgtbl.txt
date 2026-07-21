@@ -1,0 +1,30 @@
+pgtbl lab reflections
+
+ugetpid:
+The kernel can share read-only data with user space by mapping a special page
+(USYSCALL) into every process's page table. This avoids a full syscall trap for
+cheap reads like getpid(). The key insight: the hardware page table is itself a
+communication channel between kernel and user.
+
+print_kpgtbl:
+Walking the three-level Sv39 page table recursively made the hardware structure
+concrete. Every VA is just three 9-bit indices into three levels of tables.
+Seeing the kernel mappings printed out confirmed that the kernel's address space
+is fixed and shared — only the leaf PTEs differ per process.
+
+superpg:
+The deepest lesson: adding a new page size does NOT mean patching every existing
+function. walk(), kfree(), and mappages() each have a tight contract. Extending
+them to "also handle 2 MB" breaks that contract for every caller.
+
+The correct structure is a parallel path:
+  - New allocator (kalloc_super) for 2 MB-aligned physical memory
+  - New walker (walk_super) that stops at level 1 and returns the PTE slot
+  - New mapper (mappages_super) that installs a leaf PTE at level 1
+  - Orchestrators (uvmalloc, uvmunmap) that choose which path to take
+
+Existing low-level functions stay unchanged except for minimal guards
+(PTE_LEAF early return in walk). Only the orchestrators know the policy.
+
+The hardware already defines the superpage — a PTE at level 1 with R/W/X set
+IS a 2 MB leaf. Our job is to install it correctly, not to invent a new concept.

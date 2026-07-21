@@ -37,7 +37,7 @@ void
 usertrap(void)
 {
   int which_dev = 0;
-
+// kernel trap is 1 user trap spp is 0 
   if((r_sstatus() & SSTATUS_SPP) != 0)
     panic("usertrap: not from user mode");
 
@@ -78,7 +78,20 @@ usertrap(void)
 
   // give up the CPU if this is a timer interrupt.
   if(which_dev == 2)
-    yield();
+    {  
+      if(p->alarmticks>0&&p->alarmleft>0)
+      {
+        p->alarmleft --;
+      }
+      if(p->alarmleft==0&&((p->alarmcount)==0))
+      
+      {
+     *p->alarmframe=*p->trapframe; //指標修改
+     p->alarmcount=1;
+     p->trapframe->epc= (uint64)p->alarmhandler;
+      }
+       yield();
+    }
 
   usertrapret();
 }
