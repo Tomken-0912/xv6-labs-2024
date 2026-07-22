@@ -10,7 +10,27 @@
 #include "defs.h"
 
 void freerange(void *pa_start, void *pa_end);
-
+struct
+{
+struct spinlock lock;
+int refcount[(PHYSTOP-KERNBASE)/PGSIZE]//統計每個PAGE背那取幾次，只有到0才會釋放頁面
+} ref;
+inline uint64 getindex(void *pa)
+{
+return (uint64)(pa-KERNBASE)/PGSIZE;
+}
+void refplus(void *pa)
+{
+acquire(&ref.lock);
+ref.refcount[getindex(pa)]++;
+release(&ref.lock);
+}
+void refminus(void*pa )
+{
+acquire(&ref.lock);
+ref.refcount[getindex(pa)]--;
+release(&ref.lock);
+}
 extern char end[]; // first address after kernel.
                    // defined by kernel.ld.
 
@@ -52,14 +72,20 @@ kfree(void *pa)
     panic("kfree");
 
   // Fill with junk to catch dangling refs.
-  memset(pa, 1, PGSIZE);
+  
 
   r = (struct run*)pa;
-
-  acquire(&kmem.lock);
+  if(ref.refcount[getindex(pa)]>=1)
+  {
+  refminus(pa);
+  }
+  if((ref.refcount[getindex(pa)])==0)
+  {
+    memset((char*)r,5,PGSIZE);
+    acquire(&kmem.lock);
   r->next = kmem.freelist;
   kmem.freelist = r;
-  release(&kmem.lock);
+  release(&kmem.lock);}
 }
 
 // Allocate one 4096-byte page of physical memory.
@@ -73,6 +99,7 @@ kalloc(void)
   acquire(&kmem.lock);
   r = kmem.freelist;
   if(r)
+    refplus(r);
     kmem.freelist = r->next;
   release(&kmem.lock);
 
