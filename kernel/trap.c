@@ -67,16 +67,18 @@ usertrap(void)
     syscall();
   } else if((which_dev = devintr()) != 0){
     // ok
+    if(r_scause()==15) //pagefualt with write is 15 
+    {
+      uint64 va = r_stval();
+       pagefaulthandler(va);
+    }
+
   } else {
     printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
     printf("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());
     setkilled(p);
   }
-  if(which_dev==1)
-  {uint64 va=p->trapframe->epc;
-   uint64 pagetable=p->pagetable;
-  pagefaulthandler(pagetable,va);
-  }
+  
   
    
 
@@ -225,14 +227,25 @@ devintr()
     return 0;
   }
 }
-void pagefaulthandler(pagetable_t pagetable,uint64 va)
+int pagefaulthandler(uint64 va)
 {
+va=PGROUNDDOWN(va); //對齊 va
 char *mem;
-if(walk(pagetable,va,PTE_R|PTE_W|PTE_X)==0)
-{panic; }
-mem=kalloc();
+pte_t *pte ;
+uint flags;
+uint64 pa;
+struct proc *p=myproc(); //這邊可以從當前process得知，因為我們把硬體中斷可以可以從當前process得知，因為我們把硬體中斷關掉從當從當前process得知，因為我們把硬體中斷關掉，我們在過程中不會又被 interrupt
+pagetable_t pagetable =p->pagetable;
+if((pte=walk(pagetable,va,0))==0)
+{panic("error not copy on wrtie but panic"); }
+if(!(*pte&PTE_COW))
+{return -1 ;} // not copy on write page
+ //change copy on write page pte
+ pa=PTE2PA(*pte);//parent child 都有可能用到該記憶體資料，因此要從parent 複製可能用到該記憶體資料，因此要從parent 複製到用到該記憶體資料，因此要從parent 複製到ch該記憶體資料，因此要從parent 複製到chil記憶體資料，因此要從parent 複製到child
+ mem=kalloc();
+ flags = (PTE_FLAGS(*pte) & ~PTE_COW) | PTE_W;
 if(mem==0)
-{panic;}
-memset(mem,1,PGSIZE);
-
+{panic("not enouth memory");}
+memmove(mem,(char*)pa,PGSIZE);
+*pte=PA2PTE((uint64)mem)|flags; //改變原本 pte使的下次或之後存取直接到新的實體記憶原本 pte使的下次或之後存取直接到新的實體記憶體不  pte使的下次或之後存取直接到新的實體記憶體不產生使使的下次或之後存取直接到新的實體記憶體不產生page下次或之後存取直接到新的實體記憶體不產生pagef或之之後存取直接到新的實體記憶體不產生pagefaul存取直接到新的實體記憶體不產生pagefault
 }
