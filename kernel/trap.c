@@ -72,7 +72,17 @@ usertrap(void)
     printf("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());
     setkilled(p);
   }
+  if(which_dev==1)
+  {uint64 va=p->trapframe->epc;
+   uint64 pagetable=p->pagetable;
+  pagefaulthandler(pagetable,va);
+  }
+  
+   
 
+
+
+  
   if(killed(p))
     exit(-1);
 
@@ -215,4 +225,14 @@ devintr()
     return 0;
   }
 }
+void pagefaulthandler(pagetable_t pagetable,uint64 va)
+{
+char *mem;
+if(walk(pagetable,va,PTE_R|PTE_W|PTE_X)==0)
+{panic; }
+mem=kalloc();
+if(mem==0)
+{panic;}
+memset(mem,1,PGSIZE);
 
+}

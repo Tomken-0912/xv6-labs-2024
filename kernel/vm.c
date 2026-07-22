@@ -323,21 +323,14 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
     if((*pte & PTE_V) == 0)
       panic("uvmcopy: page not present");
     pa = PTE2PA(*pte);
-    flags = PTE_FLAGS(*pte);
-    if((mem = kalloc()) == 0)
-      goto err;
-    memmove(mem, (char*)pa, PGSIZE);
-    if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0){
-      kfree(mem);
-      goto err;
-    }
-  }
-  return 0;
-
- err:
-  uvmunmap(new, 0, i / PGSIZE, 1);
-  return -1;
-}
+    flags = PTE_FLAGS(*pte);//w lags 0x4 vrwx
+    if((flags&0x4)==1)
+    {*pte=(*pte&(~PTE_W))|PTE_COW;} //new pagetable走 old pagetable並改 pte走 old pagetable並改 pte
+    if((mem=kalloc())==0)
+    {panic("out of memory")};
+    if(mappages(old,i,PGSIZE,mem,PTE_R|PTE_X)==0)
+    {panic("don,t map anywhere");}
+ } }
 
 // mark a PTE invalid for user access.
 // used by exec for the user stack guard page.
