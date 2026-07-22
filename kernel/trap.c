@@ -10,7 +10,7 @@ struct spinlock tickslock;
 uint ticks;
 
 extern char trampoline[], uservec[], userret[];
-
+int pagefaulthandler(uint64 pa);
 // in kernelvec.S, calls kerneltrap().
 void kernelvec();
 
@@ -65,13 +65,17 @@ usertrap(void)
     intr_on();
 
     syscall();
-  } else if((which_dev = devintr()) != 0){
-    // ok
-    if(r_scause()==15) //pagefualt with write is 15 
+     if(r_scause()==15) //pagefualt with write is 15 
     {
       uint64 va = r_stval();
-       pagefaulthandler(va);
+       if((pagefaulthandler(va))==-1)
+       {
+       p->killed=1;
+       }
     }
+  } else if((which_dev = devintr()) != 0){
+    // ok
+  
 
   } else {
     printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
@@ -239,7 +243,7 @@ pagetable_t pagetable =p->pagetable;
 if((pte=walk(pagetable,va,0))==0)
 {panic("error not copy on wrtie but panic"); }
 if(!(*pte&PTE_COW))
-{return -1 ;} // not copy on write page
+{return -2 ;} // not copy on write page
  //change copy on write page pte
  pa=PTE2PA(*pte);//parent child 都有可能用到該記憶體資料，因此要從parent 複製可能用到該記憶體資料，因此要從parent 複製到用到該記憶體資料，因此要從parent 複製到ch該記憶體資料，因此要從parent 複製到chil記憶體資料，因此要從parent 複製到child
  mem=kalloc();
@@ -247,5 +251,7 @@ if(!(*pte&PTE_COW))
 if(mem==0)
 {panic("not enouth memory");}
 memmove(mem,(char*)pa,PGSIZE);
+kfree((void*)pa);
 *pte=PA2PTE((uint64)mem)|flags; //改變原本 pte使的下次或之後存取直接到新的實體記憶原本 pte使的下次或之後存取直接到新的實體記憶體不  pte使的下次或之後存取直接到新的實體記憶體不產生使使的下次或之後存取直接到新的實體記憶體不產生page下次或之後存取直接到新的實體記憶體不產生pagef或之之後存取直接到新的實體記憶體不產生pagefaul存取直接到新的實體記憶體不產生pagefault
+return 0;
 }

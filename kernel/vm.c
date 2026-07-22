@@ -5,14 +5,12 @@
 #include "riscv.h"
 #include "defs.h"
 #include "fs.h"
-
 /*
  * the kernel's page table.
  */
 pagetable_t kernel_pagetable;
 
 extern char etext[];  // kernel.ld sets this to end of kernel code.
-
 extern char trampoline[]; // trampoline.S
 
 // Make a direct-map page table for the kernel.
@@ -315,7 +313,6 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   pte_t *pte;
   uint64 pa, i;
   uint flags;
-  char *mem;
 
   for(i = 0; i < sz; i += PGSIZE){
     if((pte = walk(old, i, 0)) == 0)
@@ -324,13 +321,18 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
       panic("uvmcopy: page not present");
     pa = PTE2PA(*pte);
     flags = PTE_FLAGS(*pte);//w lags 0x4 vrwx
-    if((flags&0x4)==1)
+    if((flags&PTE_W)==PTE_W)
     {*pte=(*pte&(~PTE_W))|PTE_COW;} //new pagetable走 old pagetable並改 pte走 old pagetable並改 pte
-    if((mem=kalloc())==0)
-    {panic("out of memory")};
-    if(mappages(old,i,PGSIZE,mem,PTE_R|PTE_X)==0)
-    {panic("don,t map anywhere");}
- } }
+    if(mappages(new,i,PGSIZE,pa,flags)!=0) //why not use same pagetable becasue this will be thread process need its only address space,due to process size will change 
+    {goto err ;}
+    refplus((void*)pa);
+ } 
+    return 0;
+
+ err:
+  uvmunmap(new, 0, i / PGSIZE, 1);
+  return -1;
+}
 
 // mark a PTE invalid for user access.
 // used by exec for the user stack guard page.

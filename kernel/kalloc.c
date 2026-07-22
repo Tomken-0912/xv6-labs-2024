@@ -13,11 +13,11 @@ void freerange(void *pa_start, void *pa_end);
 struct
 {
 struct spinlock lock;
-int refcount[(PHYSTOP-KERNBASE)/PGSIZE]//統計每個PAGE背那取幾次，只有到0才會釋放頁面
+int refcount[(PHYSTOP-KERNBASE)/PGSIZE];//統計每個PAGE背那取幾次，只有到0才會釋放頁面
 } ref;
-inline uint64 getindex(void *pa)
+ uint64 getindex (void *pa)
 {
-return (uint64)(pa-KERNBASE)/PGSIZE;
+  return ((uint64)pa - KERNBASE) / PGSIZE;
 }
 void refplus(void *pa)
 {
@@ -25,11 +25,12 @@ acquire(&ref.lock);
 ref.refcount[getindex(pa)]++;
 release(&ref.lock);
 }
-void refminus(void*pa )
-{
+int refminus(void*pa )
+{int n;
 acquire(&ref.lock);
-ref.refcount[getindex(pa)]--;
+n=ref.refcount[getindex(pa)]--;
 release(&ref.lock);
+return n ;
 }
 extern char end[]; // first address after kernel.
                    // defined by kernel.ld.
@@ -67,22 +68,15 @@ void
 kfree(void *pa)
 {
   struct run *r;
-
+  int a; //save INDEX VALUE to know so as to get the current value
   if(((uint64)pa % PGSIZE) != 0 || (char*)pa < end || (uint64)pa >= PHYSTOP)
     panic("kfree");
-
-  // Fill with junk to catch dangling refs.
   
-
   r = (struct run*)pa;
-  if(ref.refcount[getindex(pa)]>=1)
-  {
-  refminus(pa);
-  }
-  if((ref.refcount[getindex(pa)])==0)
-  {
-    memset((char*)r,5,PGSIZE);
-    acquire(&kmem.lock);
+  a = refminus(pa);
+  if(a==0)
+   {memset((char*)r,5,PGSIZE);
+   acquire(&kmem.lock);
   r->next = kmem.freelist;
   kmem.freelist = r;
   release(&kmem.lock);}
@@ -99,8 +93,8 @@ kalloc(void)
   acquire(&kmem.lock);
   r = kmem.freelist;
   if(r)
-    refplus(r);
-    kmem.freelist = r->next;
+    {refplus(r);
+    kmem.freelist = r->next;}
   release(&kmem.lock);
 
   if(r)
