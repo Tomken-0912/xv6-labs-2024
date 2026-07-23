@@ -10,7 +10,7 @@ struct spinlock tickslock;
 uint ticks;
 
 extern char trampoline[], uservec[], userret[];
-int pagefaulthandler(uint64 pa);
+int pagefaulthandler(uint64 va);
 // in kernelvec.S, calls kerneltrap().
 void kernelvec();
 
@@ -64,16 +64,16 @@ usertrap(void)
     // so enable only now that we're done with those registers.
     intr_on();
 
-    syscall();
-     if(r_scause()==15) //pagefualt with write is 15 
+    syscall();}
+  else if(r_scause()==15) //pagefualt with write is 15 
     {
       uint64 va = r_stval();
-       if((pagefaulthandler(va))==-1)
+       if((pagefaulthandler(va))!=0)
        {
-       p->killed=1;
+       setkilled(p);
        }
     }
-  } else if((which_dev = devintr()) != 0){
+   else if((which_dev = devintr()) != 0){
     // ok
   
 
@@ -90,13 +90,14 @@ usertrap(void)
 
   
   if(killed(p))
-    exit(-1);
+    {exit(-1);}
 
   // give up the CPU if this is a timer interrupt.
   if(which_dev == 2)
-    yield();
+    {yield();}
 
-  usertrapret();
+ 
+    usertrapret();
 }
 
 //
@@ -233,6 +234,11 @@ devintr()
 }
 int pagefaulthandler(uint64 va)
 {
+if(va>=MAXVA)
+{
+  return -1;  //不能走超過maxva走超過其實就殺掉 process 而不逝去造成 kernel panic
+}
+
 va=PGROUNDDOWN(va); //對齊 va
 char *mem;
 pte_t *pte ;
@@ -241,7 +247,7 @@ uint64 pa;
 struct proc *p=myproc(); //這邊可以從當前process得知，因為我們把硬體中斷可以可以從當前process得知，因為我們把硬體中斷關掉從當從當前process得知，因為我們把硬體中斷關掉，我們在過程中不會又被 interrupt
 pagetable_t pagetable =p->pagetable;
 if((pte=walk(pagetable,va,0))==0)
-{panic("error not copy on wrtie but panic"); }
+{return -1 ;} //  child process will try to wrtie the parent address
 if(!(*pte&PTE_COW))
 {return -2 ;} // not copy on write page
  //change copy on write page pte
@@ -249,7 +255,7 @@ if(!(*pte&PTE_COW))
  mem=kalloc();
  flags = (PTE_FLAGS(*pte) & ~PTE_COW) | PTE_W;
 if(mem==0)
-{panic("not enouth memory");}
+{return -1 ;}
 memmove(mem,(char*)pa,PGSIZE);
 kfree((void*)pa);
 *pte=PA2PTE((uint64)mem)|flags; //改變原本 pte使的下次或之後存取直接到新的實體記憶原本 pte使的下次或之後存取直接到新的實體記憶體不  pte使的下次或之後存取直接到新的實體記憶體不產生使使的下次或之後存取直接到新的實體記憶體不產生page下次或之後存取直接到新的實體記憶體不產生pagef或之之後存取直接到新的實體記憶體不產生pagefaul存取直接到新的實體記憶體不產生pagefault

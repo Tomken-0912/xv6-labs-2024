@@ -320,12 +320,13 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
     if((*pte & PTE_V) == 0)
       panic("uvmcopy: page not present");
     pa = PTE2PA(*pte);
-    flags = PTE_FLAGS(*pte);//w lags 0x4 vrwx
-    if((flags&PTE_W)==PTE_W)
-    {*pte=(*pte&(~PTE_W))|PTE_COW;} //new pagetable走 old pagetable並改 pte走 old pagetable並改 pte
-    if(mappages(new,i,PGSIZE,pa,flags)!=0) //why not use same pagetable becasue this will be thread process need its only address space,due to process size will change 
-    {goto err ;}
-    refplus((void*)pa);
+if((PTE_FLAGS(*pte) & PTE_W) == PTE_W){
+    *pte = (*pte & ~PTE_W) | PTE_COW;
+}
+flags = PTE_FLAGS(*pte);        // 修改後再讀，才能拿到正確、已加上 COW 的 flags
+if(mappages(new,i,PGSIZE,pa,flags)!=0)
+    {goto err;}
+   refplus((void*)pa);
  } 
     return 0;
 
@@ -355,21 +356,28 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 {
   uint64 n, va0, pa0;
   pte_t *pte;
-
+  int a ;
   while(len > 0){
     va0 = PGROUNDDOWN(dstva);
     if(va0 >= MAXVA)
       return -1;
     pte = walk(pagetable, va0, 0);
-    if(pte == 0 || (*pte & PTE_V) == 0 || (*pte & PTE_U) == 0 ||
-       (*pte & PTE_W) == 0)
+    if(pte == 0 || (*pte & PTE_V) == 0 || (*pte & PTE_U) == 0)
       return -1;
+    uint flags=PTE_FLAGS(*pte);
+    if((flags&(PTE_COW))!=0) //cow on write page
+    {
+      if((a =pagefaulthandler((uint64)(va0)))!=0)
+      {return -1;}
+    }
+    else if((flags & PTE_W) == 0){
+    return -1;
+   }
     pa0 = PTE2PA(*pte);
     n = PGSIZE - (dstva - va0);
     if(n > len)
       n = len;
     memmove((void *)(pa0 + (dstva - va0)), src, n);
-
     len -= n;
     src += n;
     dstva = va0 + PGSIZE;
