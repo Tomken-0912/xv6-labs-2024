@@ -101,21 +101,71 @@ e1000_transmit(char *buf, int len)
   // the TX descriptor ring so that the e1000 sends it. Stash
   // a pointer so that it can be freed after send completes.
   //
-
+  acquire(&e1000_lock); //avoid other to wirte the buffer
+  uint32 tail=regs[E1000_TDT];
   
-  return 0;
+  if(len<0) //16 bit
+  {  
+    kfree(buf);
+    release(&e1000_lock); // remberber to realease the lock 
+    return -1 ;
+  }
+  struct tx_desc *p; 
+  p=&tx_ring[tail]; 
+  if((p->status&E1000_TXD_STAT_DD)==0) //dd set when e1000 card transmit the data
+  {
+    release(&e1000_lock);
+    return -1 ;  //becuase last package may not transmit already,we shouldnt write to it 
+  }
+  if(tx_bufs[tail])
+   { kfree(tx_bufs[tail]);}
+  p->addr   = (uint64)buf;
+  p->length = len;
+  p->cso    = 0;
+  p->cmd    = E1000_TXD_CMD_EOP | E1000_TXD_CMD_RS;
+  p->css    = 0;
+  p->special= 0;
+  p->status = 0;
+  tx_bufs[tail]=buf;
+        tail+=1; 
+        tail=tail%TX_RING_SIZE; //不需要 if判斷 朗廢 cyclE
+        regs[E1000_TDT]=tail;
+        release(&e1000_lock);
+return 0;
 }
 
 static void
 e1000_recv(void)
 {
-  //
-  // Your code here.
-  //
-  // Check for packets that have arrived from the e1000
-  // Create and deliver a buf for each packet (using net_rx()).
-  //
+  while (1) {
+    // RDT 是「已清空、硬體可寫」的最後一格,新資料在它後面一格
+    uint32 index = (regs[E1000_RDT] + 1) % RX_RING_SIZE;
 
+    // 檢查這格是否有新封包到達
+    if ((rx_ring[index].status & E1000_RXD_STAT_DD) == 0) {
+      // 沒有新封包了,結束
+      return;
+    }
+
+    // 有新封包 → 把目前這格對應的 buffer 交給上層協定處理
+    // rx_bufs[index] 是「舊的、已經收到資料的」buffer
+    net_rx(rx_bufs[index], rx_ring[index].length);
+
+    // 因為上面那塊 buffer 的所有權已經交給 net_rx 了,
+    // 這格 descriptor 必須換上一塊全新的 buffer,才能繼續給硬體用
+    char *new_buf = kalloc();
+    if (new_buf == 0) {
+      // 配置失敗,先不處理這個封包,直接結束(避免 descriptor 沒有合法 buffer)
+      return;
+    }
+
+    rx_ring[index].addr   = (uint64)new_buf;  // 新 buffer 的位址填進 descriptor
+    rx_ring[index].status = 0;                // 清空 status,代表這格重新可用
+    rx_bufs[index] = new_buf;                 // 更新自己維護的紀錄,下次才知道這格對應哪個 buffer
+
+    // 告訴硬體:這格(index)我已經處理好、補上新 buffer 了,你可以用
+    regs[E1000_RDT] = index;
+  }
 }
 
 void

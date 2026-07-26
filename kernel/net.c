@@ -18,11 +18,16 @@ static uint32 local_ip = MAKE_IP_ADDR(10, 0, 2, 15);
 static uint8 host_mac[ETHADDR_LEN] = { 0x52, 0x55, 0x0a, 0x00, 0x02, 0x02 };
 
 static struct spinlock netlock;
+static struct spinlock udplock;// EYERY UDP SHOULD HAVE ITS LOCK
+static struct udpport *udphead;
+
 
 void
 netinit(void)
 {
   initlock(&netlock, "netlock");
+  initlock(&udplock,"udplock") ;
+  udphead=0;
 }
 
 
@@ -37,6 +42,18 @@ sys_bind(void)
   //
   // Your code here.
   //
+acquire(&netlock);
+int port;
+argint(0,&port);
+struct udp *udp=kalloc();
+if(udp==0)
+{
+  return -1;  //not enouth memory
+}
+udphead=&udp;
+udp->sport = net_rx()
+udp->dport = htons(dport);
+udp->ulen = htons(len + sizeof(struct udp));
 
   return -1;
 }
@@ -52,6 +69,7 @@ sys_unbind(void)
   //
   // Optional: Your code here.
   //
+;
 
   return 0;
 }
@@ -77,6 +95,58 @@ sys_recv(void)
   //
   // Your code here.
   //
+  struct proc *p =myproc();
+  int dport;
+  int *src;
+  short *sport;
+  char *buf;
+  int maxlen;
+  argint(0, &dport);
+  argint(1, &src);
+  argint(2, &sport);
+  argaddr(3, &buf);
+  argint(4, &maxlen);
+
+  char *buf = kalloc();
+  if(buf == 0){
+    printf("sys_send: kalloc failed\n");
+    return -1;
+  }
+  memset(buf, 0, PGSIZE);
+
+  struct eth *eth = (struct eth *) buf;
+  memmove(eth->dhost, host_mac, ETHADDR_LEN);
+  memmove(eth->shost, local_mac, ETHADDR_LEN);
+  eth->type = htons(ETHTYPE_IP);
+
+  struct ip *ip = (struct ip *)(eth + 1);
+  ip->ip_vhl = 0x45; // version 4, header length 4*5
+  ip->ip_tos = 0;
+  ip->ip_len = htons(sizeof(struct ip) + sizeof(struct udp) + len);
+  ip->ip_id = 0;
+  ip->ip_off = 0;
+  ip->ip_ttl = 100;
+  ip->ip_p = IPPROTO_UDP;
+  ip->ip_src = htonl(local_ip);
+  ip->ip_dst = htonl(dst);
+  ip->ip_sum = in_cksum((unsigned char *)ip, sizeof(*ip));
+
+  struct udp *udp = (struct udp *)(ip + 1);
+  udp->sport = htons(sport);
+  udp->dport = htons(dport);
+  udp->ulen = htons(len + sizeof(struct udp));
+
+  char *payload = (char *)(udp + 1);
+  if(copyin(p->pagetable, payload, bufaddr, len) < 0){
+    kfree(buf);
+    printf("send: copyin failed\n");
+    return -1;
+  }
+
+  e1000_receive(buf, total);
+
+  return 0;
+
   return -1;
 }
 
@@ -166,7 +236,8 @@ sys_send(void)
   udp->sport = htons(sport);
   udp->dport = htons(dport);
   udp->ulen = htons(len + sizeof(struct udp));
-
+  //udp->udp=&udp;
+  //udphead=&udp; send port dont need to store udp its receiver job in stack frame return will kill all the frame
   char *payload = (char *)(udp + 1);
   if(copyin(p->pagetable, payload, bufaddr, len) < 0){
     kfree(buf);
@@ -191,7 +262,20 @@ ip_rx(char *buf, int len)
   //
   // Your code here.
   //
-  
+  struct ip *ip=(struct ip*)buf;
+  struct udp *udp=udphead;
+  if(ip->ip_p== IPPROTO_UDP)
+  {
+    while(udp)
+    {
+      if(udp->bind==1)
+      {
+        free(&buf);
+      }
+      udp=udp->next; 
+    } 
+   return;
+  }
 }
 
 //
@@ -241,7 +325,7 @@ arp_rx(char *inbuf)
 
   kfree(inbuf);
 }
-
+/* net_rx is helper function,to see the type of the ethnet header */
 void
 net_rx(char *buf, int len)
 {

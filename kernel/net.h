@@ -67,6 +67,26 @@ struct udp {
   uint16 dport; // destination port
   uint16 ulen;  // length, including udp header, not including IP header
   uint16 sum;   // checksum
+ /* uint8 bind ;
+  struct udp *next;*/// a pointer to next udp  delete this because it is device determined
+};
+//save the udpport to check out device actually have the data
+struct udpport
+{
+uint16 port;
+uint maxlen;
+/*not save udb personal infrom because it dont have src ip  inorm*/
+struct udb_inform *head; 
+struct udb_inform *tail; //fifo 
+struct udpport *next;
+};
+struct udb_inform
+{
+uint32 src_ip;
+uint16 sport;
+char *payload;        
+int len;
+struct udb_inform *next;
 };
 
 // an ARP packet (comes after an Ethernet header).
