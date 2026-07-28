@@ -16,18 +16,22 @@ static uint32 local_ip = MAKE_IP_ADDR(10, 0, 2, 15);
 
 // qemu host's ethernet address.
 static uint8 host_mac[ETHADDR_LEN] = { 0x52, 0x55, 0x0a, 0x00, 0x02, 0x02 };
-
+//static struct spinlock netsleeplock;
 static struct spinlock netlock;
-static struct spinlock udplock;// EYERY UDP SHOULD HAVE ITS LOCK
-static struct udpport *udphead;
-
-
+static struct spinlock udplock;
+static struct port_entry port_table[1000];   // 直接用 port 當 index,O(1) 存取
 void
 netinit(void)
 {
   initlock(&netlock, "netlock");
-  initlock(&udplock,"udplock") ;
-  udphead=0;
+  initlock(&udplock, "udplock");
+  //initlock(&netsleeplock,"netsleeplock");
+  for(int i = 0; i < 1000; i++){
+    port_table[i].bound = 0;
+    port_table[i].head = 0;
+    port_table[i].tail = 0;
+    port_table[i].nwaiting = 0;
+  }
 }
 
 
@@ -42,20 +46,14 @@ sys_bind(void)
   //
   // Your code here.
   //
-acquire(&netlock);
-int port;
-argint(0,&port);
-struct udp *udp=kalloc();
-if(udp==0)
-{
-  return -1;  //not enouth memory
-}
-udphead=&udp;
-udp->sport = net_rx()
-udp->dport = htons(dport);
-udp->ulen = htons(len + sizeof(struct udp));
+  int port;
+  argint(0, &port);
+  int idx = port % 1000;   
+  acquire(&udplock);
+  port_table[idx].bound = 1;
+  release(&udplock);
 
-  return -1;
+  return 0;
 }
 
 //
@@ -95,59 +93,47 @@ sys_recv(void)
   //
   // Your code here.
   //
-  struct proc *p =myproc();
-  int dport;
-  int *src;
-  short *sport;
-  char *buf;
-  int maxlen;
+  struct proc *pr = myproc();
+  int dport, maxlen;
+  uint64 src_addr, sport_addr, buf_addr;
+
   argint(0, &dport);
-  argint(1, &src);
-  argint(2, &sport);
-  argaddr(3, &buf);
+  uint16 idx =dport%1000;
+  argaddr(1, &src_addr);
+  argaddr(2, &sport_addr);
+  argaddr(3, &buf_addr);
   argint(4, &maxlen);
+  acquire(&netlock);
+  struct port_entry *pe = &port_table[idx];
 
-  char *buf = kalloc();
-  if(buf == 0){
-    printf("sys_send: kalloc failed\n");
-    return -1;
-  }
-  memset(buf, 0, PGSIZE);
-
-  struct eth *eth = (struct eth *) buf;
-  memmove(eth->dhost, host_mac, ETHADDR_LEN);
-  memmove(eth->shost, local_mac, ETHADDR_LEN);
-  eth->type = htons(ETHTYPE_IP);
-
-  struct ip *ip = (struct ip *)(eth + 1);
-  ip->ip_vhl = 0x45; // version 4, header length 4*5
-  ip->ip_tos = 0;
-  ip->ip_len = htons(sizeof(struct ip) + sizeof(struct udp) + len);
-  ip->ip_id = 0;
-  ip->ip_off = 0;
-  ip->ip_ttl = 100;
-  ip->ip_p = IPPROTO_UDP;
-  ip->ip_src = htonl(local_ip);
-  ip->ip_dst = htonl(dst);
-  ip->ip_sum = in_cksum((unsigned char *)ip, sizeof(*ip));
-
-  struct udp *udp = (struct udp *)(ip + 1);
-  udp->sport = htons(sport);
-  udp->dport = htons(dport);
-  udp->ulen = htons(len + sizeof(struct udp));
-
-  char *payload = (char *)(udp + 1);
-  if(copyin(p->pagetable, payload, bufaddr, len) < 0){
-    kfree(buf);
-    printf("send: copyin failed\n");
-    return -1;
+  while(pe->head == 0){
+    sleep(pe, &netlock);
   }
 
-  e1000_receive(buf, total);
+  struct udp_port *pk = pe->head;
+  pe->head = pk->next;
+  if(pe->head == 0){
+    pe->tail = 0;
+  }
+  pe->nwaiting--;
 
-  return 0;
+  release(&netlock);
 
-  return -1;
+  uint16 ulen = ntohs(pk->udp_ptr->ulen);
+  char *payload = (char*)pk->udp_ptr + sizeof(struct udp);
+  int plen = ulen - sizeof(struct udp);
+
+  int n = plen;
+  if(n > maxlen) n = maxlen;
+
+  copyout(pr->pagetable, buf_addr, payload, n);
+  copyout(pr->pagetable, src_addr, (char*)&pk->src_ip, sizeof(pk->src_ip));
+  copyout(pr->pagetable, sport_addr, (char*)&pk->sport, sizeof(pk->sport));
+
+  kfree(pk->raw_buf);
+  kfree(pk);
+
+  return n;
 }
 
 // This code is lifted from FreeBSD's ping.c, and is copyright by the Regents
@@ -253,30 +239,67 @@ sys_send(void)
 void
 ip_rx(char *buf, int len)
 {
-  // don't delete this printf; make grade depends on it.
   static int seen_ip = 0;
   if(seen_ip == 0)
     printf("ip_rx: received an IP packet\n");
   seen_ip = 1;
 
-  //
-  // Your code here.
-  //
-  struct ip *ip=(struct ip*)buf;
-  struct udp *udp=udphead;
-  if(ip->ip_p== IPPROTO_UDP)
-  {
-    while(udp)
-    {
-      if(udp->bind==1)
-      {
-        free(&buf);
-      }
-      udp=udp->next; 
-    } 
-   return;
+  struct eth *eth_p = (struct eth*)buf;
+  if(ntohs(eth_p->type) != ETHTYPE_IP){
+    kfree(buf);
+    return;
   }
+
+  struct ip *ip = (struct ip*)((char*)buf + sizeof(struct eth));
+  if(ip->ip_p != IPPROTO_UDP){
+    kfree(buf);
+    return;
+  }
+
+  struct udp *udp = (struct udp*)((char*)ip + sizeof(struct ip));
+  uint16 dport = ntohs(udp->dport);
+  uint16 sport = ntohs(udp->sport);
+  uint16 idx = dport%1000;
+  acquire(&udplock);
+
+  struct port_entry *pe = &port_table[idx];
+
+  if(!pe->bound){
+    release(&udplock);
+    kfree(buf);
+    return;
+  }
+
+  if(pe->nwaiting >= 16){
+    release(&udplock);
+    kfree(buf);
+    return;
+  }
+
+  struct udp_port *newnode = (struct udp_port*)kalloc();
+  newnode->src_ip = ntohl(ip->ip_src);
+  newnode->sport = sport;
+  newnode->udp_ptr = udp;
+  newnode->raw_buf = buf;
+  newnode->next = 0;
+
+  if(pe->tail == 0){
+    pe->head = newnode;
+  } else {
+    pe->tail->next = newnode;
+  }
+  pe->tail = newnode;
+  pe->nwaiting++;
+
+  wakeup(pe);   // 用這個 port_entry 的位址當 channel,精確叫醒對的人
+
+  release(&udplock);
 }
+
+
+
+
+
 
 //
 // send an ARP reply packet to tell qemu to map
