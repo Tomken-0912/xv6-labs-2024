@@ -103,11 +103,11 @@ sys_recv(void)
   argaddr(2, &sport_addr);
   argaddr(3, &buf_addr);
   argint(4, &maxlen);
-  acquire(&netlock);
+  acquire(&udplock);
   struct port_entry *pe = &port_table[idx];
 
   while(pe->head == 0){
-    sleep(pe, &netlock);
+    sleep(pe, &udplock);
   }
 
   struct udp_port *pk = pe->head;
@@ -117,7 +117,7 @@ sys_recv(void)
   }
   pe->nwaiting--;
 
-  release(&netlock);
+  release(&udplock);
 
   uint16 ulen = ntohs(pk->udp_ptr->ulen);
   char *payload = (char*)pk->udp_ptr + sizeof(struct udp);
