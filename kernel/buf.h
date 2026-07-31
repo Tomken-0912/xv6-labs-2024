@@ -9,4 +9,4 @@ struct buf {
   struct buf *next;
   uchar data[BSIZE];
 };
-
+#define  bucketbuffer 13  

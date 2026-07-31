@@ -26,7 +26,6 @@ struct {
 void
 kinit()
 {
-  char lockname[8];
   for(int i = 0; i < NCPU; i++){
     
     initlock(&kmem[i].lock, "kmem");

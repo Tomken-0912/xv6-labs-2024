@@ -29,6 +29,7 @@ struct spinlock lock; //every bucket should have a lock
 struct buf head;
 };
 static struct hashbucket bio[bucketbuffer] ;
+struct spinlock evictlock;
 struct {
   struct spinlock lock;
   struct buf buf[NBUF];
@@ -38,7 +39,6 @@ struct {
   // head.next is most recent, head.prev is least.
   struct buf head;
 } bcache;
-static struct spinlock evictlock;
 void
 binit(void)
 {
@@ -53,7 +53,9 @@ binit(void)
   }
   initlock(&evictlock,"evictlock");
   for(b=bcache.buf;b<bcache.buf+NBUF;b++)
- {
+  { b->refcnt = 0;
+    b->valid=0;                     
+    initsleeplock(&b->lock, "buffer"); 
     b->prev=&bio[0].head;
     b->next=bio[0].head.next;
     bio[0].head.next->prev=b;
@@ -89,7 +91,7 @@ bget(uint dev, uint blockno)
   for(uint a =0 ;a<bucketbuffer;a++)
   { if(a==idx)
      {continue;}
-    acquire(&bio[a].lock);
+     acquire(&bio[a].lock);
       for(b=bio[a].head.next;b!=&bio[a].head;b=b->next)
       {
       if(b->dev==dev && b->blockno==blockno)   
@@ -99,44 +101,61 @@ bget(uint dev, uint blockno)
         acquiresleep(&b->lock);
         return b ;
        }
-    }
-    release(&bio[a].lock);
+    } release(&bio[a].lock);
   }
   // Not cached.
   // Recycle the least recently used (LRU) unused buffer.
-    for(uint a =0 ;a<bucketbuffer;a++)
-    {
-    acquire(&bio[a].lock); 
-    for(b=bio[a].head.next;b!=&bio[a].head;b=b->next)
-    {
-    if(b->refcnt == 0) {
-      b->dev = dev;
-      b->blockno = blockno;
-      b->valid = 0;
-      b->refcnt = 1;
-      if(a==idx)
-      {
-      release(&bio[a].lock);
-      acquiresleep(&b->lock);
-      return b;
-    }  
-      b->next->prev=b->prev;
-      b->prev->next=b->next;
-      release(&bio[a].lock);
-      acquire(&bio[idx].lock);
-      b->prev=&bio[idx].head;
-      b->next=bio[idx].head.next;
-      bio[idx].head.next->prev=b;
-      bio[idx].head.next=b;
-      release(&bio[idx].lock);
-      acquiresleep(&b->lock);
-      return b;}
+    acquire(&evictlock);
+    acquire(&bio[idx].lock);
+    for(b = bio[idx].head.next; b != &bio[idx].head; b = b->next){
+      if(b->dev == dev && b->blockno == blockno){
+        b->refcnt++;
+        release(&bio[idx].lock);
+        release(&evictlock);
+        acquiresleep(&b->lock);
+        return b;
+      }
     }
-    release(&bio[a].lock);}
+    release(&bio[idx].lock);
   
+     for(uint a = 0; a < bucketbuffer; a++){
+    acquire(&bio[a].lock);
+    for(b = bio[a].head.next; b != &bio[a].head; b = b->next){
+      if(b->refcnt == 0){
+        b->dev = dev;
+        b->blockno = blockno;
+        b->valid = 0;
+        b->refcnt = 1;
+
+        if(a == idx){
+          release(&bio[a].lock);
+          release(&evictlock);
+          acquiresleep(&b->lock);
+          return b;
+        }
+
+        b->next->prev = b->prev;
+        b->prev->next = b->next;
+        release(&bio[a].lock);
+
+        acquire(&bio[idx].lock);
+        b->prev = &bio[idx].head;
+        b->next = bio[idx].head.next;
+        bio[idx].head.next->prev = b;
+        bio[idx].head.next = b;
+        release(&bio[idx].lock);
+
+        release(&evictlock);
+        acquiresleep(&b->lock);
+        return b;
+      }
+    }
+    release(&bio[a].lock);
+  }
+
+  release(&evictlock);
   panic("bget: no buffers");
 }
-
 // Return a locked buf with the contents of the indicated block.
 struct buf*
 bread(uint dev, uint blockno)
@@ -165,36 +184,33 @@ bwrite(struct buf *b)
 void
 brelse(struct buf *b)
 {
-  if(!holdingsleep(&b->lock))
-    panic("brelse");
+    if(!holdingsleep(&b->lock))
+        panic("brelse");
 
-  releasesleep(&b->lock);
-   uint idx=(b->blockno)%bucketbuffer; 
-  acquire(&bio[idx].lock);
-  b->refcnt--;
-  if (b->refcnt == 0) {
-    // no one is waiting for it.
-      b->next=bio[idx].head.next;
-      b->prev=&bio[idx].head;
-      bio[idx].head.next->prev=b;
-      bio[idx].head.next=b;
-  }
-  
-  release(&bio[idx].lock);
+    releasesleep(&b->lock);
+    uint idx = (b->blockno) % bucketbuffer;
+
+    acquire(&bio[idx].lock);
+    b->refcnt--;
+    release(&bio[idx].lock);
 }
 
 void
 bpin(struct buf *b) {
-  acquire(&bcache.lock);
-  b->refcnt++;
-  release(&bcache.lock);
+  uint idx = (b->blockno) % bucketbuffer;
+
+    acquire(&bio[idx].lock);
+    b->refcnt++;
+    release(&bio[idx].lock);
 }
 
 void
 bunpin(struct buf *b) {
-  acquire(&bcache.lock);
-  b->refcnt--;
-  release(&bcache.lock);
+  uint idx = (b->blockno) % bucketbuffer;
+
+    acquire(&bio[idx].lock);
+    b->refcnt--;
+    release(&bio[idx].lock);
 }
 
 
