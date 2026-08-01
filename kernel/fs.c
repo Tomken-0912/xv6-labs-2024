@@ -382,7 +382,7 @@ iunlockput(struct inode *ip)
 static uint
 bmap(struct inode *ip, uint bn)
 {
-  uint addr, *a;
+  uint addr, *a,addr2;
   struct buf *bp;
 
   if(bn < NDIRECT){
@@ -403,6 +403,26 @@ bmap(struct inode *ip, uint bn)
       if(addr == 0)
         return 0;
       ip->addrs[NDIRECT] = addr;
+      if(ip->size>=BSIZE*(256+12))
+      {
+        addr2=balloc(ip->dev);
+        if(addr2==0)
+        {
+          return 0;
+        }
+        ip->addrs[NDIRECT+1]=addr2;
+          for(addr;addr+BSIZE-4;addr++)
+          {
+          for(addr2+1; addr2<addr2+ NINDIRECT; addr2++)
+          {
+          
+              addr2=balloc(ip->dev);
+              bp=bread(ip->dev,addr);
+          }   
+        
+              ip->addrs[NDIRECT]=&addr2;}
+       
+      }
     }
     bp = bread(ip->dev, addr);
     a = (uint*)bp->data;
