@@ -103,5 +103,15 @@ struct proc {
   struct context context;      // swtch() here to run process
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
-  char name[16];               // Process name (debugging)
+  char name[16];
+  struct mmap_info *mmap[16];               // Process name (debugging)
+};
+
+struct mmap_info
+{
+
+uint64 addrs;
+struct file *f;
+uint flags;
+uint size;
 };
