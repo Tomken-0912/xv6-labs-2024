@@ -8,7 +8,7 @@
 
 struct spinlock tickslock;
 uint ticks;
-
+int  mmaphandler(pagetable_t pagetable,uint64 size,uint flags);
 extern char trampoline[], uservec[], userret[];
 
 // in kernelvec.S, calls kerneltrap().
@@ -65,6 +65,16 @@ usertrap(void)
     intr_on();
 
     syscall();
+  for(uint i=0; i<MAXMMAP;i++)
+  {
+   if(p->mmap[i].valid)
+    {
+      if(mmaphandler(p->pagetable,p->mmap[i].size,p->mmap[i].prot)!=0)
+      {
+        panic("mmap no usage");
+      }
+    }
+  }
   } else if((which_dev = devintr()) != 0){
     // ok
   } else {
@@ -215,4 +225,27 @@ devintr()
     return 0;
   }
 }
-
+int  mmaphandler(pagetable_t pagetable,uint64 size,uint prot)
+{   if(size<0)
+  {
+    return -1 ;
+  }
+    uint64 addr = PGROUNDDOWN(mmap_b-1);
+    uint64 mem ;
+    uint perm =prot&~PTE_D;
+    for(uint i =0;i<PGROUNDUP(size);i+=PGSIZE)
+    {
+       if((mem=(uint64)kalloc())==0)
+       {
+        return -1 ;
+       } 
+     
+    if(mappages(pagetable,addr,mem,PGSIZE,perm)!=0)
+    {
+      return -1;
+    }
+    addr-=PGSIZE;
+    size-=PGSIZE;
+    }
+   return 0; 
+}

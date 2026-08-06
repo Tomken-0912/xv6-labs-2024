@@ -25,7 +25,7 @@ struct cpu {
   int noff;                   // Depth of push_off() nesting.
   int intena;                 // Were interrupts enabled before push_off()?
 };
-
+#define MAXMMAP 16
 extern struct cpu cpus[NCPU];
 
 // per-process data for the trap handling code in trampoline.S.
@@ -80,7 +80,15 @@ struct trapframe {
 };
 
 enum procstate { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
-
+struct mmap_info
+{
+uint8 valid;   // to see mmap is use or not 
+uint64 addrs;
+struct file *f;
+uint flags;
+uint size;
+uint prot;
+};
 // Per-process state
 struct proc {
   struct spinlock lock;
@@ -104,14 +112,6 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];
-  struct mmap_info *mmap[16];               // Process name (debugging)
+  struct mmap_info mmap[MAXMMAP];          // proc will initalize first so we dont need to add pointer
 };
 
-struct mmap_info
-{
-
-uint64 addrs;
-struct file *f;
-uint flags;
-uint size;
-};
