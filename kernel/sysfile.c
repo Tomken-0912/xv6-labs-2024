@@ -15,9 +15,10 @@
 #include "sleeplock.h"
 #include "file.h"
 #include "fcntl.h"
-
+#include "memlayout.h"
 // Fetch the nth word-sized system call argument as a file descriptor
 // and return both the descriptor and the corresponding struct file.
+void  find_vma_min(struct proc *p);
 static int
 argfd(int n, int *pfd, struct file **pf)
 {
@@ -502,4 +503,156 @@ sys_pipe(void)
     return -1;
   }
   return 0;
+}
+uint64 sys_mmap(void)
+{
+ uint64 addr, length, offset; 
+  int prot, flags, fd;
+  struct file* file;
+  argaddr(0, &addr); //why try argument cant sit here 
+  argaddr(1, &length);
+  argint(2, &prot);
+  argint(3, &flags);  
+  if(argfd(4, &fd, &file)<0) return -1;// return fd and its descriptor
+  argaddr(5, &offset);
+  length=PGROUNDUP(length);
+  struct proc *p =myproc();
+  //struct mmap_info *mm; danling pointer mm=&mmap[i].valid
+
+  if((!(file->writable)&&(prot&PROT_WRITE)&&(flags&MAP_SHARED))||(!(file->readable)&&(PROT_READ&prot))) //not writable but mmap writablet not readable but mmap readable
+ {
+  return -1;
+ }
+ find_vma_min(p);
+ if(p->vma_min-length>p->sz) 
+ {
+  return -1 ; // 超過 heap 範為
+ }
+  for(uint i=0 ;i<MAXMMAP;i++)
+  {
+ /*struct mmap_info
+{
+uint8 valid;   // to see mmap is use or not 
+uint64 addrs;
+struct file *f;
+uint flags;
+uint size;
+uint prot;
+};*/
+  if(p->mmap[i].valid==0)
+  {p->mmap[i].valid=1;
+  p->mmap[i].startaddrs=(p->vma_min)-length;
+  p->mmap[i].f=file;
+  p->mmap[i].flags=flags;
+  p->mmap[i].size=length;
+  p->mmap[i].prot=prot;
+  filedup(file);
+  return (p->vma_min)-length;
+  }
+
+  }
+return -1; // no find 
+}
+uint64 sys_munmap(void)
+{
+uint64 addr;
+uint64 size;
+struct inode *i;
+argaddr(0,&addr);
+argaddr(1,&size);
+addr=PGROUNDDOWN(addr); //user pass address
+if(addr>MAXVA)
+{
+  return -1;
+}
+size=PGROUNDUP(size);
+if(size ==0)
+{
+  return -1;
+} 
+struct proc *p = myproc();
+struct mmap_info *vma = 0;
+//for(p->mmap;p->mmap<p->mmap+MAXMMAP;p->mmap++) array cant direct use virtual address we need to use index
+  // if vma area is valid we try to unmap 
+for(int i = 0; i < MAXMMAP; i++){
+    if(p->mmap[i].valid &&
+       addr >= p->mmap[i].startaddrs &&
+       addr + size <= p->mmap[i].startaddrs + p->mmap[i].size){
+      vma = &p->mmap[i];
+      break;
+    }
+  }
+ if(vma == 0) return -1;   
+
+ return write_back(p, vma, addr, size);
+
+}
+//find the min start address
+void  find_vma_min(struct proc *p)
+{
+uint64 min=TRAPFRAME;
+for(uint i =0 ;i<15;i++)
+{
+if(p->mmap[i].valid==0)
+{continue;}
+min=p->mmap[i].startaddrs;
+if(p->mmap[i+1].startaddrs<min)
+{
+  min=p->mmap[i+1].startaddrs;
+}
+p->vma_min=min;
+}
+return ;
+}
+//write to the inode and verify the range 
+void write_back(struct proc *p,uint64 addr,uint64 size)
+{
+struct inode *i;
+  // vma permission
+if(!p->mmap->valid ||!(p->mmap->flags)==MAP_SHARED||(p->mmap->startaddrs)==addr||((p->mmap->startaddrs+(p->mmap->size))==addr))
+{
+  return ;
+} 
+//head delete
+if((p->mmap->startaddrs)==addr)
+{for(p->mmap->startaddrs;p->mmap->startaddrs<p->mmap->size;)
+{
+if((walk(p->pagetable,p->mmap->startaddrs,1))!=0) // pte check beacuse demand paging
+{
+  return ;
+}
+i=p->mmap->f->ip;
+ilock(i);
+begin_op();
+writei(i,1,p->mmap->startaddrs,1,PGSIZE);
+end_op();
+iunlock(i);
+uvmunmap(p->pagetable,p->mmap->startaddrs,PGSIZE,1); // unmap the address
+p->mmap->startaddrs=p->mmap->startaddrs+=PGSIZE;   // update the current vma
+if(addr+size==p->mmap->startaddrs) //if all the mmap area unmap
+{ 
+  i->ref -- ;
+  p->mmap->valid=0;
+}}
+return 0;
+}
+//  tail unmap
+if(((p->mmap->startaddrs+(p->mmap->size))==addr))
+{
+while(size>0)
+{ 
+if(walk(p->pagetable,(p->mmap->startaddrs)+(p->mmap->size)-PGSIZE,1)!=0)
+{
+  return ;
+}
+i=p->mmap->f->ip;
+ilock(i);
+begin_op();
+writei(i,1,p->mmap->startaddrs,1,PGSIZE);
+end_op();
+iunlock(i);
+uvmunmap(p->pagetable,(p->mmap->startaddrs)+(p->mmap->size)-PGSIZE,PGSIZE,1); // unmap the address
+size -=PGSIZE;}
+}
+return ;
 }

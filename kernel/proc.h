@@ -83,7 +83,7 @@ enum procstate { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 struct mmap_info
 {
 uint8 valid;   // to see mmap is use or not 
-uint64 addrs;
+uint64 startaddrs;
 struct file *f;
 uint flags;
 uint size;
@@ -112,6 +112,7 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];
-  struct mmap_info mmap[MAXMMAP];          // proc will initalize first so we dont need to add pointer
+  struct mmap_info mmap[MAXMMAP];
+  uint64 vma_min;          // proc will initalize first so we dont need to add pointer
 };
 

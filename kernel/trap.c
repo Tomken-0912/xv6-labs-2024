@@ -5,15 +5,19 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
-
+#include "fs.h"
+#include "sleeplock.h"
+#include "file.h"
+#include "fcntl.h"
 struct spinlock tickslock;
 uint ticks;
-int  mmaphandler(pagetable_t pagetable,uint64 size,uint flags);
+
 extern char trampoline[], uservec[], userret[];
 
 // in kernelvec.S, calls kerneltrap().
 void kernelvec();
-
+int mmaphandler(pagetable_t pagetable, uint64 fault_addr, uint64 vma_start,
+                 uint64 file_off, struct file *file, uint prot);
 extern int devintr();
 
 void
@@ -65,19 +69,35 @@ usertrap(void)
     intr_on();
 
     syscall();
-  for(uint i=0; i<MAXMMAP;i++)
-  {
-   if(p->mmap[i].valid)
-    {
-      if(mmaphandler(p->pagetable,p->mmap[i].size,p->mmap[i].prot)!=0)
-      {
-        panic("mmap no usage");
+  
+  }
+  else if(r_scause() == 13 || r_scause() == 15){
+    uint64 fault_addr = PGROUNDDOWN(r_stval());
+    struct mmap_info *vma = 0;
+
+    for(int i = 0; i < MAXMMAP; i++){
+      if(p->mmap[i].valid &&
+         fault_addr >= p->mmap[i].startaddrs &&
+         fault_addr < p->mmap[i].startaddrs + p->mmap[i].size){
+        vma = &p->mmap[i];
+        break;
       }
     }
-  }
-  } else if((which_dev = devintr()) != 0){
+
+    if(vma == 0){
+      printf("usertrap(): unmapped fault addr=0x%lx pid=%d\n", fault_addr, p->pid);
+      setkilled(p);
+    } else {
+      uint64 file_off = fault_addr - vma->startaddrs;
+      if(mmaphandler(p->pagetable, fault_addr, vma->startaddrs, file_off, vma->f, vma->prot) != 0){
+        setkilled(p);
+      }
+    }}
+   else if((which_dev = devintr()) != 0){
     // ok
-  } else {
+  }
+ 
+  else {
     printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
     printf("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());
     setkilled(p);
@@ -225,27 +245,38 @@ devintr()
     return 0;
   }
 }
-int  mmaphandler(pagetable_t pagetable,uint64 size,uint prot)
-{   if(size<0)
-  {
-    return -1 ;
+int mmaphandler(pagetable_t pagetable, uint64 fault_addr, uint64 vma_start,
+                 uint64 file_off, struct file *file, uint prot)
+{
+  uint64 mem;
+  int n;
+  uint perm;
+
+  if((mem = (uint64)kalloc()) == 0)
+    return -1;
+
+  memset((void*)mem, 0, PGSIZE);  // 先清空，避免檔案結尾不足一頁時殘留垃圾資料
+
+  struct inode *ip = file->ip;
+  begin_op();
+  ilock(ip);
+  n = readi(ip, 0, mem, file_off, PGSIZE);
+  iunlock(ip);
+  end_op();
+
+  if(n < 0){
+    kfree((void*)mem);
+    return -1;
   }
-    uint64 addr = PGROUNDDOWN(mmap_b-1);
-    uint64 mem ;
-    uint perm =prot&~PTE_D;
-    for(uint i =0;i<PGROUNDUP(size);i+=PGSIZE)
-    {
-       if((mem=(uint64)kalloc())==0)
-       {
-        return -1 ;
-       } 
-     
-    if(mappages(pagetable,addr,mem,PGSIZE,perm)!=0)
-    {
-      return -1;
-    }
-    addr-=PGSIZE;
-    size-=PGSIZE;
-    }
-   return 0; 
+
+  perm = PTE_U;
+  if(prot & PROT_READ)  perm |= PTE_R;
+  if(prot & PROT_WRITE) perm |= PTE_W|PTE_D;
+
+  if(mappages(pagetable, fault_addr, PGSIZE, mem, perm) != 0){
+    kfree((void*)mem);
+    return -1;
+  }
+
+  return 0;
 }
