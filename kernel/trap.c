@@ -88,8 +88,8 @@ usertrap(void)
       printf("usertrap(): unmapped fault addr=0x%lx pid=%d\n", fault_addr, p->pid);
       setkilled(p);
     } else {
-      uint64 file_off = fault_addr - vma->startaddrs;
-      if(mmaphandler(p->pagetable, fault_addr, vma->startaddrs, file_off, vma->f, vma->prot) != 0){
+      uint64 file_off = vma->fileoff + (fault_addr - vma->startaddrs);
+      if(mmaphandler(p->pagetable, fault_addr, vma->startaddrs, file_off, vma->f, vma->prot) == -1){
         setkilled(p);
       }
     }}
@@ -251,10 +251,21 @@ int mmaphandler(pagetable_t pagetable, uint64 fault_addr, uint64 vma_start,
   uint64 mem;
   int n;
   uint perm;
-
-  if((mem = (uint64)kalloc()) == 0)
+  pte_t *existing = walk(pagetable, fault_addr, 0);
+  if(existing != 0 && (*existing & PTE_V)){
+    // mappages() already grants every permission vma->prot allows on the
+    // first fault, so a repeat fault on a valid PTE means the access
+    // exceeds prot (e.g. a write to a PROT_READ-only mapping) — fatal.
     return -1;
+  }
 
+  mem=(uint64)kalloc();
+  if(mem  == 0)
+    return -1;
+  if(fault_addr>=TRAPFRAME)
+  {
+    return -1;
+  }
   memset((void*)mem, 0, PGSIZE);  // 先清空，避免檔案結尾不足一頁時殘留垃圾資料
 
   struct inode *ip = file->ip;
@@ -272,7 +283,7 @@ int mmaphandler(pagetable_t pagetable, uint64 fault_addr, uint64 vma_start,
   perm = PTE_U;
   if(prot & PROT_READ)  perm |= PTE_R;
   if(prot & PROT_WRITE) perm |= PTE_W|PTE_D;
-
+   
   if(mappages(pagetable, fault_addr, PGSIZE, mem, perm) != 0){
     kfree((void*)mem);
     return -1;

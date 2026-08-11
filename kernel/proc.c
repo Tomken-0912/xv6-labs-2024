@@ -14,7 +14,6 @@ struct proc *initproc;
 
 int nextpid = 1;
 struct spinlock pid_lock;
-
 extern void forkret(void);
 static void freeproc(struct proc *p);
 
@@ -54,8 +53,7 @@ procinit(void)
   for(p = proc; p < &proc[NPROC]; p++) {
       initlock(&p->lock, "proc");
       p->state = UNUSED;
-      p->kstack = KSTACK((int) (p - proc));
-  }
+      p->kstack = KSTACK((int) (p - proc));}
 }
 
 // Must be called with interrupts disabled,
@@ -145,8 +143,12 @@ found:
   memset(&p->context, 0, sizeof(p->context));
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
-
+  p->vma_min=TRAPFRAME;
+   for(int i=0;i<MAXMMAP;i++) {
+    p->mmap[i].valid = 0;
+  }
   return p;
+   
 }
 
 // free a proc structure and the data hanging from it,
@@ -298,7 +300,6 @@ fork(void)
 
   // copy saved user registers.
   *(np->trapframe) = *(p->trapframe);
-
   // Cause fork to return 0 in the child.
   np->trapframe->a0 = 0;
 
@@ -307,6 +308,14 @@ fork(void)
     if(p->ofile[i])
       np->ofile[i] = filedup(p->ofile[i]);
   np->cwd = idup(p->cwd);
+
+  // copy the parent's mmap regions; child re-faults its own pages lazily.
+  for(i = 0; i < MAXMMAP; i++){
+    np->mmap[i] = p->mmap[i];
+    if(p->mmap[i].valid)
+      filedup(p->mmap[i].f);
+  }
+  find_vma_min(np);
 
   safestrcpy(np->name, p->name, sizeof(p->name));
 
@@ -359,7 +368,13 @@ exit(int status)
       p->ofile[fd] = 0;
     }
   }
-
+for(uint i = 0; i < MAXMMAP; i++)
+{
+  if(p->mmap[i].valid)
+  {
+    write_back(p, &p->mmap[i], p->mmap[i].startaddrs, p->mmap[i].size);
+  }
+}
   begin_op();
   iput(p->cwd);
   end_op();

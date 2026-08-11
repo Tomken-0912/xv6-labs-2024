@@ -12,7 +12,7 @@ struct spinlock;
 struct sleeplock;
 struct stat;
 struct superblock;
-
+struct mmap_info;
 // bio.c
 void            binit(void);
 struct buf*     bread(uint, uint);
@@ -148,7 +148,9 @@ void            argaddr(int, uint64 *);
 int             fetchstr(uint64, char*, int);
 int             fetchaddr(uint64, uint64*);
 void            syscall();
-
+// sysfile.c
+int             write_back(struct proc *p, struct mmap_info *vma, uint64 addr, uint64 size);
+void            find_vma_min(struct proc *p);
 // trap.c
 extern uint     ticks;
 void            trapinit(void);

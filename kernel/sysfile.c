@@ -19,6 +19,7 @@
 // Fetch the nth word-sized system call argument as a file descriptor
 // and return both the descriptor and the corresponding struct file.
 void  find_vma_min(struct proc *p);
+int write_back(struct proc *p,struct mmap_info *vma,uint64 addr,uint64 size);
 static int
 argfd(int n, int *pfd, struct file **pf)
 {
@@ -524,7 +525,7 @@ uint64 sys_mmap(void)
   return -1;
  }
  find_vma_min(p);
- if(p->vma_min-length>p->sz) 
+ if((p->vma_min-length)<p->sz) 
  {
   return -1 ; // 超過 heap 範為
  }
@@ -541,13 +542,14 @@ uint prot;
 };*/
   if(p->mmap[i].valid==0)
   {p->mmap[i].valid=1;
-  p->mmap[i].startaddrs=(p->vma_min)-length;
+  uint64 va_start=p->mmap[i].startaddrs=(p->vma_min)-length;
   p->mmap[i].f=file;
   p->mmap[i].flags=flags;
   p->mmap[i].size=length;
   p->mmap[i].prot=prot;
+  p->mmap[i].fileoff=offset;
   filedup(file);
-  return (p->vma_min)-length;
+  return  va_start;
   }
 
   }
@@ -557,7 +559,6 @@ uint64 sys_munmap(void)
 {
 uint64 addr;
 uint64 size;
-struct inode *i;
 argaddr(0,&addr);
 argaddr(1,&size);
 addr=PGROUNDDOWN(addr); //user pass address
@@ -588,71 +589,59 @@ for(int i = 0; i < MAXMMAP; i++){
 
 }
 //find the min start address
-void  find_vma_min(struct proc *p)
+void find_vma_min(struct proc *p)
 {
-uint64 min=TRAPFRAME;
-for(uint i =0 ;i<15;i++)
-{
-if(p->mmap[i].valid==0)
-{continue;}
-min=p->mmap[i].startaddrs;
-if(p->mmap[i+1].startaddrs<min)
-{
-  min=p->mmap[i+1].startaddrs;
-}
-p->vma_min=min;
-}
-return ;
+  uint64 min = TRAPFRAME;
+  for(uint i = 0; i < MAXMMAP; i++)
+  {
+    if(p->mmap[i].valid == 0) continue;
+    if(p->mmap[i].startaddrs < min)
+    {
+      min = p->mmap[i].startaddrs;
+    }
+  }
+  p->vma_min = min;
 }
 //write to the inode and verify the range 
-void write_back(struct proc *p,uint64 addr,uint64 size)
+int write_back(struct proc *p,struct mmap_info *vma,uint64 addr,uint64 size)
 {
-struct inode *i;
+  struct inode *ip = vma->f->ip;
   // vma permission
-if(!p->mmap->valid ||!(p->mmap->flags)==MAP_SHARED||(p->mmap->startaddrs)==addr||((p->mmap->startaddrs+(p->mmap->size))==addr))
-{
-  return ;
-} 
-//head delete
-if((p->mmap->startaddrs)==addr)
-{for(p->mmap->startaddrs;p->mmap->startaddrs<p->mmap->size;)
-{
-if((walk(p->pagetable,p->mmap->startaddrs,1))!=0) // pte check beacuse demand paging
-{
-  return ;
-}
-i=p->mmap->f->ip;
-ilock(i);
-begin_op();
-writei(i,1,p->mmap->startaddrs,1,PGSIZE);
-end_op();
-iunlock(i);
-uvmunmap(p->pagetable,p->mmap->startaddrs,PGSIZE,1); // unmap the address
-p->mmap->startaddrs=p->mmap->startaddrs+=PGSIZE;   // update the current vma
-if(addr+size==p->mmap->startaddrs) //if all the mmap area unmap
-{ 
-  i->ref -- ;
-  p->mmap->valid=0;
-}}
-return 0;
-}
-//  tail unmap
-if(((p->mmap->startaddrs+(p->mmap->size))==addr))
-{
-while(size>0)
-{ 
-if(walk(p->pagetable,(p->mmap->startaddrs)+(p->mmap->size)-PGSIZE,1)!=0)
-{
-  return ;
-}
-i=p->mmap->f->ip;
-ilock(i);
-begin_op();
-writei(i,1,p->mmap->startaddrs,1,PGSIZE);
-end_op();
-iunlock(i);
-uvmunmap(p->pagetable,(p->mmap->startaddrs)+(p->mmap->size)-PGSIZE,PGSIZE,1); // unmap the address
-size -=PGSIZE;}
-}
-return ;
+ for(uint64 va = addr; va < addr + size; va += PGSIZE){
+    pte_t *pte = walk(p->pagetable, va, 0);
+    if(pte == 0 || (*pte & PTE_V) == 0 ){
+      // 這一頁還沒被 fault 過(lazy),沒有東西要寫回或釋放
+      continue;
+    }
+    if(vma->flags & MAP_SHARED ){
+      uint64 file_off = vma->fileoff + (va - vma->startaddrs);
+      ilock(ip);
+      // mmap writes past the original EOF must not grow the file.
+      uint64 n = (file_off < ip->size) ? ip->size - file_off : 0;
+      if(n > PGSIZE) n = PGSIZE;
+      if(n > 0){
+        begin_op();
+        writei(ip, 1, va, file_off, n);
+        end_op();
+      }
+      iunlock(ip);
+    }
+    uvmunmap(p->pagetable, va, 1, 1);  // 清 PTE + kfree 物理頁 (1 頁)
+  }
+   // 更新 VMA 記錄
+  if(addr == vma->startaddrs && size == vma->size){
+    // 整個 VMA 都被 unmap
+    fileclose(vma->f);
+    vma->valid = 0;
+  } else if(addr == vma->startaddrs){
+    // 從頭砍一段
+    vma->startaddrs += size;
+    vma->fileoff += size;
+    vma->size -= size;
+  } else if ((addr+size)==(vma->startaddrs+vma->size)) {
+    // 從尾砍一段 (addr + size == vma->startaddrs + vma->size)
+    vma->size -= size;
+  }
+
+  return 0;
 }

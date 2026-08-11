@@ -82,12 +82,13 @@ struct trapframe {
 enum procstate { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 struct mmap_info
 {
-uint8 valid;   // to see mmap is use or not 
+uint8 valid;   // to see mmap is use or not
 uint64 startaddrs;
 struct file *f;
 uint flags;
 uint size;
 uint prot;
+uint64 fileoff; // file offset corresponding to startaddrs
 };
 // Per-process state
 struct proc {
